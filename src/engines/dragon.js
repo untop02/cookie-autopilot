@@ -17,9 +17,11 @@ CCA.dragon = (function () {
     var L = Game.dragonLevels.length;
     if (lvl < 5) return { cookies: 1000000 * Math.pow(2, lvl) };
     var tot = 0, n = 0;
-    if (lvl >= 5 && lvl < L - 3) { var b = Game.ObjectsById[lvl - 5]; return { rebuy: b.amount >= 100 ? U.sumPriceToRebuy(b, 100) : Infinity }; }
+    // Sacrificing the last Grandma pops every wrinkler (Game.CollectWrinklers), so keep one while a shiny is protected.
+    function need(o, k) { return k + (o.name === 'Grandma' && CCA.wrinklers.shinyProtected() ? 1 : 0); }
+    if (lvl >= 5 && lvl < L - 3) { var b = Game.ObjectsById[lvl - 5]; return { rebuy: b.amount >= need(b, 100) ? U.sumPriceToRebuy(b, 100) : Infinity }; }
     n = lvl === L - 3 ? 50 : 200;
-    for (var k in Game.Objects) { var o = Game.Objects[k]; if (o.amount < n) return { rebuy: Infinity }; tot += U.sumPriceToRebuy(o, n); }
+    for (var k in Game.Objects) { var o = Game.Objects[k]; if (o.amount < need(o, n)) return { rebuy: Infinity }; tot += U.sumPriceToRebuy(o, n); }
     return { rebuy: tot };
   }
 
@@ -70,6 +72,7 @@ CCA.dragon = (function () {
     if (cur === id) return;
     var highest = 0;
     for (var k in Game.Objects) if (Game.Objects[k].amount > 0) highest = Game.Objects[k];
+    if (highest && highest.name === 'Grandma' && highest.amount === 1 && CCA.wrinklers.shinyProtected()) return;
     if (slot === 0) Game.dragonAura = id; else Game.dragonAura2 = id;
     if (highest) highest.sacrifice(1);
     Game.recalculateGains = 1;

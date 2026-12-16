@@ -2,7 +2,7 @@
 CCA.SETTINGS_KEY = 'CookieAutopilot.settings.v1';
 
 CCA.defaults = {
-  autoStart: true,
+  autoStart: false,           // the user must press ▶ once after installing; ▶ and ■ then remember the choice
   mode: 'hybrid',              // 'active' | 'idle' | 'hybrid'
   modules: {
     clicker: true, golden: true, purchase: true, combo: true, grimoire: true,
@@ -63,7 +63,7 @@ CCA.defaults = {
     autoReincarnate: true
   },
   lumps: { harvest: true, spend: true, reserve: 0 },
-  garden: { mode: 'auto', production: 'auto', spendFraction: 0.05, sacrifice: false },
+  garden: { mode: 'auto', production: 'auto', spendFraction: 0.05, sacrifice: false }, // sacrifice: only shows the Sacrifice button; never automatic
   market: { buyBelow: 0.6, sellAbove: 1.25, spendFraction: 0.1, brokers: true, office: true },
   dragon: { train: true, maxSacrificeMinutes: 15, auras: true, pet: true },
   seasons: { cycle: true, maxSwitchCostFraction: 0.05, santa: true },

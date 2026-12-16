@@ -1,58 +1,88 @@
 # Testing report
 
-**Environment:**
-- The live game at orteil.dashnet.org, **v2.058**.
-- An isolated browser profile with a **fresh throwaway save**, separate from anyone's real save. No real save was opened, wiped or overwritten.
-- To speed things up, the test save was given cookies (`Game.Earn`) and sugar lumps (`Game.gainLumps`).
-- The bot ran from a comment-stripped copy of `dist/cookie-autopilot.page.js`. Its hash was checked against the built file, and it was evaluated in the page. That is the same code the userscript's bridge injects.
-- **The Tampermonkey install path itself was not exercised.**
+## Reliability fixes (branch `fix/reliability-fixes`)
 
-## Verified working
+**Environment:**
+- The live game at orteil.dashnet.org, **v2.058**, in the Claude desktop app's built-in Chromium browser.
+- That browser has its own profile and a **disposable save** ("Snazzy Portal"), separate from anyone's real save. No real save was opened, wiped or overwritten. The test save was given cookies and lumps with `Game.Earn` / `Game.gainLumps`.
+- **How the code was loaded:** a comment-stripped copy of `dist/cookie-autopilot.page.js` plus `tests/regression.page.js`, hash-checked against the built files. It was injected through a `<script>` element, which is the same mechanism the userscript's bridge uses (page context, not an isolated content-script world).
+- **CSP:** the game page sends no `Content-Security-Policy` header and has no CSP `<meta>`, so a `<script>` element with inline text runs. Checked by fetching the page and by the injection itself. A Cloudflare challenge page, if one is ever shown, does carry a nonce CSP; the bot only loads on the real game page.
+- **Not tested: the install itself.** Tampermonkey, Violentmonkey and Userscripts were not installed or run in any browser, Safari/macOS included. Whether a given manager runs the script at `document-idle` on this page, and how Safari's userscript extensions handle `@grant none` and the bridge, is unverified.
+
+**Regression suite** (`tests/regression.page.js`, `await CCAtests.run()`): **52 / 52 passed** on the final build. Earlier runs found the bugs listed below, which were fixed before the final run.
+
+| Group | Tests | Result |
+|---|---|---|
+| Ascension + wrinklers | If the payout can't be verified (`UpdateWrinklers` stubbed), `prepare()` aborts **before** selling or the egg | ✅ buildings 66 → 66, egg not bought |
+| | 3 ordinary wrinklers (2e9, 3e9, 5e9 sucked) and 1 shiny (7e9): payout reaches `Game.cookiesEarned` synchronously | ✅ expected 1.1e10, gained 1.1e10 (difference within one ulp of a 1.7e20 bank) |
+| | Ordinary wrinklers dead; shiny untouched with allowShiny off | ✅ |
+| | Buildings sold after the payout, one Grandma kept | ✅ owned 1, Grandma 1 |
+| | Chocolate egg paid ≥ 5% of a bank that includes the wrinkler cookies | ✅ |
+| | No duplicate payout over the next 2.5 s of game frames (every large `Game.Earn` recorded) | ✅ 0 earned |
+| | Shiny still alive after those frames | ✅ hp 6.3, phase 2 |
+| | Pledge policy doesn't buy Elder Pledge while a protected shiny lives | ✅ (control: with no shiny, the same tick did buy it) |
+| Backups | Two quick backups: distinct keys, first not overwritten, newest first | ✅ |
+| | Validation accepts a real save, rejects garbage and empty strings | ✅ |
+| | Declined restore changes nothing | ✅ |
+| | Confirmed restore via `Game.ImportSaveCode`: cookies earned, Cursor count and the exact set of bought upgrade ids match the backup | ✅ |
+| | Pre-restore backup made first; bot stopped afterwards; restored game still exports a valid save | ✅ |
+| | Corrupt backup refused, nothing changed | ✅ |
+| Prices | For no buff, Everything must go, Crafty pixies, Nasty goblins, Haggler's luck and Haggler's misery: buffs identical after evaluation, no simulation left open | ✅ 6 / 6 |
+| | Predicted price equals the cookies actually charged, for 1× building, 10× building and an upgrade under each buff | ✅ exact to the cookie (bank held at 1e11 so a double resolves single cookies). On the final run the store had been sold down, so only the 1× case had candidates; the 10× and upgrade cases passed on the run before, with the same price code |
+| Garden | A young parent on a tile the layout wanted empty is kept | ✅ |
+| | Farm level-up (plot grows, layout recomputed): no parent removed | ✅ level 2 → 3, 3 / 3 kept |
+| | Plot planted full of parents: only mutation tiles cleared | ✅ 9 tiles, 7 parents left, 2 emptied |
+| | Sacrifice refused with the option off, refused before all seeds are unlocked (1/34), not done when the confirmation is declined | ✅ |
+| | Confirmed sacrifice: backup first, +10 lumps, seeds reset to 1 | ✅ |
+| Boot | Loads stopped (`autoStart` false), tabs Status / Settings / Backups / Log | ✅ |
+
+**Bugs the tests found, now fixed:**
+- **Bulk-buy price off by a few cookies:** the game's `getSumPrice(n)` rounds once per batch, but `buy(n)` rounds each unit, so a 10× buy cost 2 cookies more than predicted. Prices are now summed per unit (`exactPrice`).
+- **Selling the last Grandma popped the shiny:** the sell-all before an ascension popped the protected shiny. In v2.058 the Grandma's `sellFunction` calls `Game.CollectWrinklers()` when the count reaches 0. Now one Grandma is kept while any wrinkler lives. The same game call is behind Elder Pledge/Covenant and dragon sacrifices, and those are guarded too.
+- **Garden cleared the plot:** in a small plot full of parents, no layout scored, so the plan fell back to "weeds" and harvested everything. Now the layout that clears the fewest parents is used instead.
+- **False payout-check failure at huge banks:** the tolerance didn't allow for doubles at a 1e20 bank, where one ulp is about 16,000 cookies. It now does.
+
+## Earlier testing (v1.0.0)
+
+Same disposable-save approach, code evaluated in the page; the install path was not exercised.
 
 | Area | What was checked | Result |
 |---|---|---|
-| Boot | API check, version detection, mod registration, panel, autostart | ✅ "Detected Cookie Clicker v2.058", running, 0 errors |
+| Boot | API check, version detection, mod registration, panel | ✅ "Detected Cookie Clicker v2.058", 0 errors |
 | Clicking | Accepted clicks (`Game.cookieClicks`) over 10 s and 16 s | ✅ 42–44/s (game cap 50/s). Idle mode → target 0 |
-| Click cost | Time spent inside `Game.ClickCookie` per second at full rate | ✅ 40.7 ms/s with sound and particles → **0.22 ms/s** with silent clicks; same click rate, player prefs unchanged |
-| Purchases | Decisions and explanations from 0 cookies; bulk spending with a 10-trillion bank | ✅ Sensible order (Cursors → upgrades → Grandmas …). After adding the greedy pass: 239 → 718 buildings in 20 s at about 7 ms per tick |
-| Golden cookies | Forced `new Game.shimmer('golden')`; natural spawns; reindeer | ✅ Popped, outcome and buffs logged |
-| Force the Hand of Fate prediction | 80 real casts compared with predictions: 40 in Christmas, 40 in Halloween (the sprite-roll path) | ✅ **80 / 80 exact**, including the backfires (clot, ruin) |
-| Grimoire auto-cast | Cast at full magic with a logged reason | ✅ |
-| Sugar lumps | Unlocked Grimoire, Pantheon, garden and market, then levelled Farm | ✅ |
-| Pantheon | Slotted the preset (Godzamok / Mokalsium / Muridal in hybrid with Grimoire) | ✅ |
-| Garden | Layout planning, planting, clearing, Fertilizer soil for a Thumbcorn breed | ✅ (see limitations) |
-| Godzamok combo | Forced Frenzy + Click frenzy | ✅ Sold only when gain ≫ rebuy cost (576 T vs 8.8 T; 458 Q vs 1.18 Q); rebought to the exact previous counts |
-| Wrinklers | 2 normal + 1 shiny wrinkler, `popAll` | ✅ Payout matched the formula exactly (2.2 T); **shiny left alive** and still alive afterwards |
-| Santa | Levelled 7 → 10 with log | ✅ |
-| Ascension (test save only) | Thresholds lowered for the test | ✅ Backup written, 7 heavenly upgrades bought parents-first, `ascensionMode` 0 (no Born Again), reincarnated, strategy reset. Settings restored after |
-| Save safety | `localStorage.CookieClickerGame` before and after a backup | ✅ Byte-identical; bot keys separate |
-| Error isolation | Injected an engine that throws | ✅ Paused that engine for 60 s after 5 failures; the others kept running; no open simulation left behind |
+| Click cost | Time spent inside `Game.ClickCookie` per second at full rate | ✅ 40.7 ms/s with sound and particles → **0.22 ms/s** with silent clicks |
+| Purchases | Decisions and explanations from 0 cookies; bulk spending with a 10-trillion bank | ✅ Sensible order; 239 → 718 buildings in 20 s at about 7 ms per tick |
+| Golden cookies | Forced and natural spawns; reindeer | ✅ |
+| Force the Hand of Fate prediction | 80 real casts compared with predictions | ✅ **80 / 80 exact** |
+| Grimoire, lumps, Pantheon | Auto-cast; unlocks and levels; preset slotting | ✅ |
+| Garden | Layout planning, planting, clearing, soil | ✅ |
+| Godzamok combo | Forced Frenzy + Click frenzy | ✅ Sold only when gain ≫ rebuy cost; rebought to the exact previous counts |
+| Santa | Levelled 7 → 10 | ✅ |
+| Ascension (test save only) | Thresholds lowered | ✅ Heavenly upgrades parents-first, no Born Again, reincarnated |
+| Save safety | `localStorage.CookieClickerGame` before and after a backup | ✅ Byte-identical |
+| Error isolation | Injected an engine that throws | ✅ Paused after 5 failures; others kept running |
 | Stop | 3 s after ■ | ✅ 0 clicks, 0 purchases |
 
-## Not verified (built, but not exercised in testing)
+## Not verified
 
-- **Stock Market** (off by default): no trades, brokers or office upgrades were observed.
-- **Krumblor** training, aura choice and petting: the test run never bought the crumbly egg.
-- **Season cycling** and the **Golden switch**: Season switcher and Golden switch were not owned in the test save.
-- **FtHoF cast inside a combo** (Click frenzy on a ×7 stack), Sugar frenzy and Loans.
-- **Garden mutations completing**: they need hours of game time. Only planning and planting were observed.
-- **Permanent upgrade slots**: no slot was bought in the test ascension.
-- Holobore handling, Skruuia swaps, Elder Pledge / Covenant policies.
+- **Installing through Tampermonkey, Violentmonkey or Userscripts**, in any browser, Safari/macOS included, and the bridge's fallback path.
+- **A full real ascension after the fixes:** `prepare()` (backup, wrinklers, sell, egg) was tested; the `Game.Ascend()` call and reincarnation were tested only in v1.0.0.
+- **Restore through the panel's buttons:** the tests call `CCA.save.restore()`, which those buttons call, with `confirm()` auto-answered.
+- **Garden mutations completing** over hours of game time; only planning, keeping and clearing were tested.
+- **Stock Market**, Krumblor training and auras, season cycling, the Golden switch, FtHoF inside a combo, Sugar frenzy, Loans, permanent upgrade slots, Holobore handling, Skruuia swaps, and the covenant policy's purchase path.
 - Runs longer than about 15 minutes, and background-tab behaviour.
-- Installing through Tampermonkey, Violentmonkey or Userscripts, and the bridge's fallback path.
 
 ## Known limitations
 
 - **Clicks:** the game accepts one click per 20 ms, so about 40–50/s is the real maximum. The bot doesn't bypass this.
 - **Background tabs:** browsers throttle hidden tabs. The worker heartbeat helps, but the game's own loop also slows down.
-- **Strategic values are estimates:** for upgrades with no direct CpS effect (golden-cookie frequency, wrinkler upgrades), the weights in `purchase.js` `STRATEGIC` are estimates, not simulations.
+- **Strategic values are estimates:** for upgrades with no direct CpS effect, the weights in `purchase.js` `STRATEGIC` are estimates, not simulations.
 - **Godzamok** uses a heuristic estimate of click income during Devastation, guarded by `sellSafety`.
-- **No aura swaps during combos:** the dragon module never swaps auras mid-combo (for example to Dragonflight), because each swap costs a building and the timing is fragile.
-- **Garden:**
-  - When the plot grows (Farm level-up), the layout is recomputed and some young plants may be removed.
-  - Special cases are not handled: Juicy queenbeet takes days, and the Everdaisy 3+3 layout is approximated.
+- **No aura swaps during combos.**
+- **Garden:** Juicy queenbeet takes days, and the Everdaisy 3+3 layout is approximated. When a plot is full of parents, a few are still cleared to make room for a mutation.
 - **Stock Market** strategy is simple mean reversion with no prediction.
 - **Ascension timing** uses milestone and ratio rules, not a full optimisation of run length.
-- **Shiny wrinklers** are lost on ascension unless popping them is allowed. The bot will not pop them on its own.
+- **Shiny wrinklers** are lost on ascension unless popping them is allowed. One Grandma is kept unsold in that case.
+- **Backups use browser storage:** large saves times many backups can fill `localStorage`. The Backups tab shows the total; delete old ones there.
 - **Third-party achievement:** registering with the mod API awards *Third-party*. It adds no data to the save.
 - **Other game versions:** tested only on v2.058. Other versions log a warning; if a required API is missing, the bot refuses to start.

@@ -33,17 +33,57 @@ CCA.wrinklers = (function () {
     return out;
   }
 
+  /**
+   * Pop wrinklers and collect their cookies *synchronously*, through the game's own death code.
+   *
+   * In v2.058 a wrinkler is only paid out inside Game.UpdateWrinklers() (`if (me.hp<=0.5 && me.phase>0)`:
+   * multiplier, drops, Game.Earn(me.sucked), then `phase=0; sucked=0`). Setting hp alone defers that to the
+   * next game frame, so we call Game.UpdateWrinklers() once ourselves. The death branch clears phase and
+   * sucked, so the game's next frame cannot pay the same wrinkler twice. Wrinklers not in `entries`
+   * (e.g. shiny ones) keep hp > 0.5 and are not touched by the death branch.
+   *
+   * Returns { n, expected, gained, ok }. ok means every target died and Game.cookiesEarned rose by the
+   * expected payout (within floating-point tolerance).
+   */
   function pop(entries, why) {
-    var total = 0, n = 0;
-    entries.forEach(function (e) { e.w.hp = -10; total += e.value; n++; });
-    if (n) { lastPop = Date.now(); CCA.log('wrinklers', 'Popped ' + n + ' wrinkler' + (n > 1 ? 's' : '') + ' for ≈' + U.fmt(total) + ' — ' + why + '.'); }
-    return total;
+    var res = { n: 0, expected: 0, gained: 0, ok: true };
+    if (!entries.length) return res;
+    var targets = entries.map(function (e) { return e.w; });
+    targets.forEach(function (w) { res.expected += w.sucked * popMult(w); });
+    var earned0 = Game.cookiesEarned;
+    targets.forEach(function (w) { w.hp = -10; });
+    try { Game.UpdateWrinklers(); }
+    catch (err) { res.ok = false; CCA.log('wrinklers', 'Game.UpdateWrinklers failed: ' + err.message, 'error'); }
+    res.gained = Game.cookiesEarned - earned0;
+    res.n = targets.length;
+    var allDead = targets.every(function (w) { return w.phase === 0 && w.sucked === 0; });
+    // The loop body feeds a phase-2 wrinkler one more frame (cookiesPs/fps × cpsSucked) before its death
+    // check, so the payout may exceed the pre-pop value by at most that much per wrinkler.
+    var oneFrame = 0;
+    targets.forEach(function (w) { oneFrame += (Game.cookiesPs / Game.fps) * Game.cpsSucked * popMult(w); });
+    // A double cannot resolve differences far below the bank's magnitude: at a 1e20 bank one ulp is ~16k
+    // cookies, so allow a few ulps of Game.cookiesEarned on top of the relative tolerance.
+    var tol = Math.max(1, Math.abs(res.expected) * 1e-9, Math.abs(earned0) * Number.EPSILON * 8);
+    if (!allDead || res.gained < res.expected - tol || res.gained > res.expected + oneFrame * 1.01 + tol) res.ok = false;
+    lastPop = Date.now();
+    CCA.log('wrinklers', 'Popped ' + res.n + ' wrinkler' + (res.n > 1 ? 's' : '') + ' for ' + U.fmt(res.gained) + ' — ' + why + '.' +
+      (res.ok ? '' : ' Payout check FAILED (expected ' + U.fmt(res.expected) + (allDead ? '' : ', some wrinklers still alive') + ').'), res.ok ? 'info' : 'error');
+    return res;
+  }
+
+  // True while a shiny wrinkler lives and popping shinies is not allowed. The game pops every wrinkler when
+  // the last Grandma is sold or sacrificed, and when Elder Pledge/Covenant is bought (Game.CollectWrinklers).
+  function shinyProtected() {
+    return !CCA.cfg().wrinklers.allowShiny && list().some(function (e) { return e.shiny; });
   }
 
   function grandmaPolicyTick() {
     var policy = CCA.purchase.grandmaPolicy();
     var pledge = Game.Upgrades['Elder Pledge'], cov = Game.Upgrades['Elder Covenant'], revoke = Game.Upgrades['Revoke Elder Covenant'];
     var spend = Game.cookies - CCA.purchase.reserve();
+    // Elder Pledge and Elder Covenant call Game.CollectWrinklers(), which pops every wrinkler, shiny ones
+    // included. Don't buy either while a shiny is alive and popping shinies isn't allowed.
+    if (shinyProtected() && policy !== 'embrace') return;
     if (policy === 'covenant') {
       if (cov && cov.unlocked && !cov.bought && cov.getPrice() <= spend) { if (cov.buy()) CCA.log('wrinklers', 'Signed the Elder Covenant (policy: covenant).'); }
       else if (pledge && pledge.unlocked && !pledge.bought && Game.elderWrath > 0 && pledge.getPrice() <= spend * 0.1) { if (pledge.buy()) CCA.log('wrinklers', 'Elder Pledge while the Covenant is unaffordable.'); }
@@ -61,6 +101,9 @@ CCA.wrinklers = (function () {
 
   return {
     list: list,
+    popMult: popMult,
+    shinyProtected: shinyProtected,
+    /** Pops every live wrinkler (shiny ones only if includeShiny) and returns pop()'s verification result. */
     popAll: function (why, includeShiny) {
       return pop(list().filter(function (e) { return includeShiny || !e.shiny; }), why);
     },

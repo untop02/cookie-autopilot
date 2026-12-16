@@ -47,6 +47,7 @@ CCA.garden = (function () {
     ['queenbeetLump', 'queenbeet', 'queenbeet', 8, 0]
   ];
   var layoutCache = { key: '', layout: null, score: 0 };
+  var freshCache = { key: '', layout: null, score: 0 }; // layouts that ignore existing parents (see choosePlan)
   var current = { kind: 'none', label: '' };
   var lastSoilLog = 0;
 
@@ -83,11 +84,63 @@ CCA.garden = (function () {
 
   function blank() { var g = []; for (var y = 0; y < 6; y++) g.push(['_', '_', '_', '_', '_', '_']); return g; }
 
-  function bestLayout(M, r) {
-    var key = r[0] + '|' + M.parent.level;
-    if (layoutCache.key === key) return layoutCache;
-    var cs = cells(M), best = null, bestScore = -1;
-    function consider(g) { var s = score(M, g, r); if (s > bestScore) { bestScore = s; best = g; } }
+  /**
+   * The layout as it would really be once planted: plants already in the ground that we keep (parents of
+   * this recipe, and plants whose seed isn't unlocked yet) override the target role of their tile.
+   * This is how replanning works *around* existing plants instead of uprooting them.
+   */
+  function effective(M, g, r) {
+    var e = g.map(function (row) { return row.slice(); });
+    for (var y = 0; y < 6; y++) for (var x = 0; x < 6; x++) {
+      if (!M.isTileUnlocked(x, y)) continue;
+      var t = M.plot[y][x];
+      if (t[0] <= 0) continue;
+      var p = M.plantsById[t[0] - 1];
+      if (p.key === r[1]) e[y][x] = 'A';
+      else if (p.key === r[2]) e[y][x] = r[1] === r[2] ? 'A' : 'B';
+      else if (!p.unlocked) e[y][x] = 'X';
+    }
+    return e;
+  }
+  function keptSignature(M, r) {
+    var s = '';
+    for (var y = 0; y < 6; y++) for (var x = 0; x < 6; x++) {
+      var t = M.plot[y][x], p = t[0] > 0 ? M.plantsById[t[0] - 1] : null;
+      s += !p ? '.' : p.key === r[1] ? 'a' : p.key === r[2] ? 'b' : !p.unlocked ? 'x' : '.';
+    }
+    return s;
+  }
+
+  // fresh: plan as if the existing parent plants were not there (used when they block every layout).
+  function bestLayout(M, r, fresh) {
+    var cache = fresh ? freshCache : layoutCache;
+    var key = r[0] + '|' + M.parent.level + '|' + (fresh ? 'fresh|' : '') + keptSignature(M, r);
+    if (cache.key === key) return cache;
+    var prev = (!fresh && cache.recipe === r[0] && cache.level === M.parent.level) ? cache.layout : null;
+    var cs = cells(M), best = null, bestScore = -1, bestRemoved = Infinity;
+    // fresh: existing parents still count, except on tiles this layout clears ('_'). Among layouts with at least
+    // one mutation tile, pick the one that removes the fewest parents; once they age out, the normal planner
+    // (with hysteresis) moves to the best layout.
+    function eff(g) {
+      var e = effective(M, g, r);
+      if (fresh) for (var y = 0; y < 6; y++) for (var x = 0; x < 6; x++) if (g[y][x] === '_') e[y][x] = '_';
+      return e;
+    }
+    function removed(g) {
+      var n = 0;
+      for (var y = 0; y < 6; y++) for (var x = 0; x < 6; x++) {
+        var t = M.plot[y][x];
+        if (g[y][x] === '_' && t[0] > 0) { var k = M.plantsById[t[0] - 1].key; if (k === r[1] || k === r[2]) n++; }
+      }
+      return n;
+    }
+    function consider(g) {
+      var s = score(M, eff(g), r);
+      if (!fresh) { if (s > bestScore) { bestScore = s; best = g; } return; }
+      if (s < 100) return;
+      var rm = removed(g);
+      if (rm < bestRemoved || (rm === bestRemoved && s > bestScore)) { bestRemoved = rm; bestScore = s; best = g; }
+    }
     var same = r[1] === r[2];
     if (r[0] === 'queenbeetLump') {
       // 3×3 rings of queenbeet around an empty centre
@@ -123,8 +176,12 @@ CCA.garden = (function () {
         }
       }
     }
-    layoutCache = { key: key, layout: best, score: bestScore };
-    return layoutCache;
+    // Hysteresis: keep the current target layout unless another one gives at least one more mutation tile,
+    // so planting our own parents never makes the target jump around.
+    if (prev) { var ps = score(M, eff(prev), r); if (ps + 100 > bestScore) { best = prev; bestScore = ps; } }
+    cache = { key: key, layout: best, score: bestScore, recipe: r[0], level: M.parent.level };
+    if (fresh) freshCache = cache; else layoutCache = cache;
+    return cache;
   }
 
   function unlocked(M, key) { return M.plants[key] && M.plants[key].unlocked; }
@@ -136,8 +193,13 @@ CCA.garden = (function () {
         var r = RECIPES[i];
         if (!M.plants[r[0]] || unlocked(M, r[0])) continue;
         if (!unlocked(M, r[1]) || !unlocked(M, r[2])) continue;
+        var label = 'breeding ' + M.plants[r[0]].name + ' from ' + M.plants[r[1]].name + (r[1] !== r[2] ? ' + ' + M.plants[r[2]].name : ' ×' + r[3]);
         var L = bestLayout(M, r);
-        if (L.score >= 100) return { kind: 'mutate', r: r, layout: L.layout, label: 'breeding ' + M.plants[r[0]].name + ' from ' + M.plants[r[1]].name + (r[1] !== r[2] ? ' + ' + M.plants[r[2]].name : ' ×' + r[3]) };
+        if (L.score >= 100) return { kind: 'mutate', r: r, layout: L.layout, label: label };
+        // Existing parents fill every tile a mutation could use (e.g. a small plot planted full). Plan on the
+        // empty plot instead and clear only the parents standing on its mutation tiles; the rest stay.
+        var F = bestLayout(M, r, true);
+        if (F.score >= 100) return { kind: 'mutate', r: r, layout: F.layout, label: label, clearParents: true };
       }
       if (!unlocked(M, 'meddleweed') || !unlocked(M, 'brownMold') || !unlocked(M, 'crumbspore'))
         return { kind: 'weeds', label: 'growing Meddleweed for its seed and spores (Brown mold / Crumbspore)' };
@@ -185,7 +247,29 @@ CCA.garden = (function () {
     current: function () { return current; },
     status: function () {
       var M = G(); if (!M) return null;
-      return { plan: current.label, unlocked: M.plantsUnlockedN + '/' + M.plantsN, soil: M.soilsById[M.soil].name, size: cells(M).length };
+      var ready = M.plantsUnlockedN >= M.plantsN;
+      return { plan: current.label + (ready && CCA.cfg().garden.sacrifice ? ' · all seeds unlocked: sacrifice available in Settings' : ''),
+        unlocked: M.plantsUnlockedN + '/' + M.plantsN, soil: M.soilsById[M.soil].name, size: cells(M).length, sacrificeReady: ready };
+    },
+
+    /**
+     * Garden sacrifice (the game's own M.convert): destroys all crops, re-locks every seed except Baker's wheat,
+     * gives 10 sugar lumps. Only from the Settings button, only with garden.sacrifice on, only when every seed is
+     * unlocked, only after an explicit confirmation and a successful save backup. Never called automatically.
+     */
+    sacrifice: function () {
+      var M = G();
+      if (!M) { alert('Cookie Autopilot: the Garden is not unlocked.'); return false; }
+      if (!CCA.cfg().garden.sacrifice) { alert('Cookie Autopilot: turn on "Offer garden sacrifice" in Settings first.'); return false; }
+      if (M.plantsUnlockedN < M.plantsN) { alert('Cookie Autopilot: sacrificing is only possible once all ' + M.plantsN + ' seeds are unlocked (you have ' + M.plantsUnlockedN + ').'); return false; }
+      if (!window.confirm('Sacrifice the garden?\n\nThis destroys every plant and RESETS YOUR SEED COLLECTION: every seed except Baker\'s wheat is locked again and must be bred again. In return you get 10 sugar lumps.\n\nYour save is backed up first.')) return false;
+      if (!CCA.save.backup('sacrifice', 'before garden sacrifice')) { alert('Cookie Autopilot: the backup failed, so the garden was NOT sacrificed.'); return false; }
+      var lumps = Game.lumps;
+      M.convert();
+      layoutCache.key = freshCache.key = '';
+      var ok = Game.lumps >= lumps + 10 && M.plantsUnlockedN === 1;
+      CCA.log('garden', ok ? 'Garden sacrificed at your request: +10 sugar lumps, seeds reset to Baker\'s wheat. Backup in the Backups tab.' : 'Garden sacrifice did not complete as expected.', ok ? 'info' : 'error');
+      return ok;
     },
     tick: function () {
       var M = G();
@@ -222,7 +306,7 @@ CCA.garden = (function () {
         var age = t[1];
         // Any plant whose seed we don't have: let it mature, then harvest to unlock it.
         if (p && !p.unlocked) {
-          if (age >= p.mature) { harvest(M, x, y); CCA.log('garden', 'Unlocked seed: ' + p.name + '!'); layoutCache.key = ''; }
+          if (age >= p.mature) { harvest(M, x, y); CCA.log('garden', 'Unlocked seed: ' + p.name + '!'); layoutCache.key = freshCache.key = ''; }
           continue;
         }
         if (plan.kind === 'weeds') {
@@ -240,9 +324,12 @@ CCA.garden = (function () {
         }
         // mutate
         var role = plan.layout[y][x];
-        if (role === '_') { if (p) harvest(M, x, y, 'keeping mutation tile clear'); continue; }
+        // Parents of the current recipe are never uprooted for layout reasons, wherever they stand:
+        // the layout was chosen around them (effective()), and they still count as neighbours.
+        var isParent = p && (p.key === plan.r[1] || p.key === plan.r[2]);
+        if (role === '_') { if (p && (!isParent || plan.clearParents)) harvest(M, x, y, isParent ? 'parents fill the plot; freeing a mutation tile' : 'keeping mutation tile clear'); continue; }
         var key = role === 'A' ? plan.r[1] : plan.r[2];
-        if (p && p.key !== key) { harvest(M, x, y, 'wrong plant for the layout'); continue; }
+        if (p && p.key !== key) { if (!isParent) harvest(M, x, y, 'wrong plant for the layout'); continue; }
         if (!p) {
           if (key === fastKey && delay > 0 && !(slowMin !== Infinity && slowMin >= delay)) continue; // wait so both mature together
           plant(M, x, y, key, plan.label);

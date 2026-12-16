@@ -1,7 +1,7 @@
 /* engines/purchase.js — economic purchase optimizer for buildings and upgrades.
  *
  * Every candidate (1/10/100/max of each building, every store upgrade) is evaluated with the game's own
- * price functions (getSumPrice / getPrice include discounts, free buildings, rounding) and the exact
+ * price rules (per-unit rounding exactly as Building.buy charges, with live discounts and free buildings) and the exact
  * CpS + cookies-per-click it would produce (CCA.sim → Game.CalculateGains, buffs stripped).
  *
  *   gain      = ΔCpS + clickRate × Δ(cookies per click) + strategic value (golden-cookie upgrades …)
@@ -97,13 +97,20 @@ CCA.purchase = (function () {
     return s;
   }
 
+  // Exactly what Building.buy(n) charges: buy() rounds each unit up separately, while the game's own
+  // getSumPrice(n) rounds the batch once, so getSumPrice under-reports bulk buys by up to n cookies.
+  function unitPrice(me, i) {
+    return Math.ceil(Game.modifyBuildingPrice(me, me.basePrice * Math.pow(Game.priceIncrease, Math.max(0, i - me.free))));
+  }
+  function exactPrice(me, n) {
+    var p = 0;
+    for (var i = me.amount; i < me.amount + n; i++) p += unitPrice(me, i);
+    return p;
+  }
   function maxAffordable(me, budget) {
-    if (me.getSumPrice(1) > budget) return 0;
-    var lo = 1, hi = 1;
-    while (hi < 1000 && me.getSumPrice(hi * 2) <= budget) hi *= 2;
-    hi = Math.min(hi * 2, 1000);
-    while (lo < hi) { var mid = Math.ceil((lo + hi) / 2); if (me.getSumPrice(mid) <= budget) lo = mid; else hi = mid - 1; }
-    return lo;
+    var p = 0, n = 0;
+    while (n < 1000) { var u = unitPrice(me, me.amount + n); if (p + u > budget) break; p += u; n++; }
+    return n;
   }
 
   function evaluate() {
@@ -115,14 +122,35 @@ CCA.purchase = (function () {
     var gcw = gcWeight(), wrw = wrWeight();
     var list = [];
 
+    // Prices come from the LIVE game state, before the simulator strips buffs: Everything must go,
+    // Crafty pixies / Nasty goblins and Haggler's luck / misery are buffs, and Game.modifyBuildingPrice /
+    // Upgrade.getPrice read them via Game.hasBuff. Only the *gains* are measured unbuffed, inside the sim.
+    var cands = [];
+    for (var i in Game.Objects) {
+      var me = Game.Objects[i];
+      if (me.locked) continue;
+      var seen = {};
+      var nMax = maxAffordable(me, spendable);
+      [1, 10, 100, nMax].forEach(function (n) {
+        if (n < 1 || seen[n]) return; seen[n] = 1;
+        cands.push({ kind: 'building', obj: me, n: n, price: exactPrice(me, n) });
+      });
+    }
+    for (var j = 0; j < Game.UpgradesInStore.length; j++) {
+      var u = Game.UpgradesInStore[j];
+      if (u.bought || excluded(u)) continue;
+      cands.push({ kind: 'upgrade', obj: u, n: 1, price: u.getPrice() });
+    }
+
     CCA.sim.run(function (S) {
       var base = S.measure();
       var baseVal = base.cps * (1 - base.sucked) + rate * base.click;
       var baseEff = Math.max(baseVal, 1e-9);
 
-      function push(kind, obj, n, price) {
+      cands.forEach(function (c) {
+        var kind = c.kind, obj = c.obj;
         var r = (kind === 'building')
-          ? S.withBuildings(obj, n, S.measure)
+          ? S.withBuildings(obj, c.n, S.measure)
           : S.withUpgrade(obj, S.measure);
         var dCps = r.cps * (1 - r.sucked) - base.cps * (1 - base.sucked);
         var dClick = r.click - base.click;
@@ -135,25 +163,9 @@ CCA.purchase = (function () {
           if (st.flat) extra += st.flat * baseEff;
           if (extra > 0) { gain += extra; note = 'strategic value ≈ ' + U.fmt(extra) + '/s'; }
         }
-        list.push({ kind: kind, obj: obj, name: kind === 'building' ? obj.name : obj.dname || obj.name, n: n, price: price,
+        list.push({ kind: kind, obj: obj, name: kind === 'building' ? obj.name : obj.dname || obj.name, n: c.n, price: c.price,
           dCps: dCps, dClick: dClick, gain: gain, pct: gain / baseEff, note: note });
-      }
-
-      for (var i in Game.Objects) {
-        var me = Game.Objects[i];
-        if (me.locked) continue;
-        var seen = {};
-        var nMax = maxAffordable(me, spendable);
-        [1, 10, 100, nMax].forEach(function (n) {
-          if (n < 1 || seen[n]) return; seen[n] = 1;
-          push('building', me, n, me.getSumPrice(n));
-        });
-      }
-      for (var j = 0; j < Game.UpgradesInStore.length; j++) {
-        var u = Game.UpgradesInStore[j];
-        if (u.bought || excluded(u)) continue;
-        push('upgrade', u, 1, u.getPrice());
-      }
+      });
     });
 
     list.forEach(function (c) {
@@ -197,9 +209,9 @@ CCA.purchase = (function () {
     var bought = {}, total = 0, spent = 0, t0 = performance.now();
     while (total < 200 && performance.now() - t0 < 15) {
       var pick = null, pr = Infinity;
-      for (var i = 0; i < cands.length; i++) { var r = cands[i].obj.getSumPrice(1) / cands[i].gain; if (r < pr) { pr = r; pick = cands[i]; } }
+      for (var i = 0; i < cands.length; i++) { var r = unitPrice(cands[i].obj, cands[i].obj.amount) / cands[i].gain; if (r < pr) { pr = r; pick = cands[i]; } }
       if (!pick || pr > bar) break;
-      var price = pick.obj.getSumPrice(1);
+      var price = unitPrice(pick.obj, pick.obj.amount);
       if (price > Game.cookies - ev.reserve) break;
       var before = pick.obj.amount;
       U.buyModeGuard(function () { pick.obj.buy(1); });
@@ -237,6 +249,7 @@ CCA.purchase = (function () {
   return {
     reserve: reserve,
     evaluate: evaluate,
+    exactPrice: exactPrice,
     grandmaPolicy: grandmaPolicy,
     invalidate: function () { cache.sig = ''; },
     restoreTargets: function () { return restoreTargets; },

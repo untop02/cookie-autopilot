@@ -10,10 +10,10 @@ Every module is one file under `src/` that exposes a `tick()`.
 | File | Role |
 |---|---|
 | `core/util.js` | Shared helpers, e.g. buff multipliers, `buyModeGuard` (makes sure a buy never sells when the store is in sell mode), and `quietLumps` (suppresses the "spend a lump?" prompt for one call). |
-| `core/config.js` | Defaults, deep-merge with stored settings, `get` / `set` / `reset`. |
+| `core/config.js` | Defaults, deep-merge with stored settings, `get` / `set` / `reset`. `autoStart` defaults to `false`, so a fresh install loads stopped. `garden.sacrifice` defaults to `false`. |
 | `core/log.js` | 300-entry ring buffer shown in the Log tab. |
 | `core/sim.js` | **What-if simulator.** It does the following: 1. Stubs `Game.Win` and clears buffs. 2. Applies a hypothetical change (n more buildings, including the tiered achievements they would unlock, or an upgrade bought). 3. Runs the game's own `Game.CalculateGains()`. 4. Restores everything. Every gain estimate in the bot comes from the game's formulas this way, not from a re-implementation. |
-| `core/save.js` | Save export (download as `.txt`) and backups to `localStorage`. Uses `Game.WriteSave(1)`, which only *returns* the string. |
+| `core/save.js` | Save export (download as `.txt`) and a backup history in `localStorage`. Uses `Game.WriteSave(1)`, which only *returns* the string. Each backup has its own timestamped key (`CookieAutopilot.backup.<kind>.<ISO>`, plus a `~n` suffix for same-millisecond backups) and is never overwritten. The index is `CookieAutopilot.backups.v1`. `validate()` checks that the backup decodes as a v2 save. `restore(key)` asks for confirmation, validates, writes a *pre-restore* backup, stops the bot, imports with `Game.ImportSaveCode`, and rolls back if the import fails. `remove(key)` asks first. Nothing is restored or deleted automatically. |
 | `core/scheduler.js` | Start / pause / stop, per-engine periods, error isolation, UI refresh. |
 | `core/boot.js` | Waits for `Game.ready`, checks the API, registers the mod hooks, builds the panel. |
 
@@ -40,6 +40,10 @@ Every module is one file under `src/` that exposes a `tick()`.
   - Δ(CpS after wrinkler drain) + click rate × Δ(cookies per click);
   - plus a *strategic value* for upgrades with no direct CpS effect, such as golden-cookie frequency and wrinkler upgrades. That value is weighted by mode.
 - Ranking is by **payback = time to afford + price / gain**. Each choice is logged with the runner-up and 1 min / 10 min / 1 h / 24 h net-gain horizons.
+- **Prices are what the game will actually charge:**
+  - Live state: every price goes through `Game.modifyBuildingPrice` / `getPrice()` at evaluation time, so Everything must go, Crafty pixies, Nasty goblins and Haggler's luck/misery are included.
+  - Building prices are summed per unit with `ceil` on each unit, exactly as `Building.buy(n)` charges. The game's own `getSumPrice(n)` rounds once for the whole batch, so it under-reports bulk buys by up to n cookies.
+  - Gains still come from the simulator with temporary buffs cleared (unbuffed production), and the simulator restores every buff afterwards.
 - Between full evaluations a greedy pass buys single buildings at their live prices. It stops where an upgrade would pay back sooner.
 - **Bank reserve** (`auto`):
   - none until *Lucky day*;
@@ -63,13 +67,26 @@ Every module is one file under `src/` that exposes a `tick()`.
   - Halloween or Easter drops are still missing;
   - before an ascension.
 - Shiny wrinklers are excluded unless `wrinklers.allowShiny` is on.
+  - While a protected shiny lives, the pledge and covenant policies don't buy Elder Pledge or Covenant: both call `Game.CollectWrinklers()`, which pops every wrinkler.
+  - The dragon never sacrifices the last Grandma, either for training or for an aura swap.
+- **Synchronous payout (`pop`):** the game pays a wrinkler only inside `Game.UpdateWrinklers()`, at its death check. `pop()` sets the target wrinklers' hp below the threshold and calls `Game.UpdateWrinklers()` once, so the game's own code applies the multipliers, drops and `Game.Earn` immediately. It then checks:
+  - every target is dead (`phase 0`, `sucked 0`), so the next game frame cannot pay them again;
+  - `Game.cookiesEarned` rose by the expected amount (Σ sucked × multiplier, plus at most one frame of feeding), within floating-point tolerance.
+
+  It returns `{n, expected, gained, ok}`.
 
 **Ascension** (`engines/ascension.js`, 2 s; off by default)
 - When to ascend:
   - the first ascension at prestige 365;
   - later ones when pending prestige ≥ current prestige × `minGainRatio`, or when the next heavenly-upgrade milestone becomes affordable;
   - never before `minRunMinutes`.
-- Before ascending: back up the save, pop wrinklers, sell buildings, buy the Chocolate egg.
+- Before ascending (`prepare()`), each step checked and in this order:
+  1. back up the save;
+  2. pop wrinklers and verify the payout;
+  3. sell buildings, keeping one Grandma while any wrinkler lives;
+  4. buy the Chocolate egg and verify it paid 5% of a bank that already includes the wrinkler cookies.
+
+  If any check fails, the ascension is aborted before the next step and held off for 10 minutes.
 - In heaven:
   - buys heavenly upgrades one milestone group at a time, parents first, and finishes a group before starting the next. The groups run: Legacy, Heavenly cookies, the dragon, the boxes, Heavenly luck, slot I and Heralds; then Season switcher, Golden switch and Starter kit; then the Twin Gates and angels with Kitten angels; then Lucky digit and the slot II group; then the Synergies and demons; then the Unshackled, Star and wrinkler group; then sugar upgrades and Aura gloves; then Fortune cookies and Pet the dragon. Leftover chips go to anything costing under 5% of them;
   - fills empty permanent upgrade slots with the most expensive upgrades owned in the past run, kittens first;
@@ -125,6 +142,9 @@ Every module is one file under `src/` that exposes a `tick()`.
   - It grows Meddleweed when spores are still missing.
   - Soil: Wood chips or Fertilizer while breeding.
 - **Production mode:** Golden clover / Clover / Baker's wheat by mode, on Clay soil.
+- **Keeps useful plants:** young parent plants that are already in the ground count as part of the layout, so they aren't uprooted when the layout is recomputed (a new recipe, or a Farm level-up growing the plot). A layout change needs a clear score gain (hysteresis).
+  - If the plot is so full of parents that no layout leaves room for a mutation, it picks the layout that clears the **fewest** parents (`clearParents`) instead of clearing the plot.
+- **Sacrifice** (`M.convert`, +10 lumps, re-locks every seed but Baker's wheat): only from the *Sacrifice garden…* button, only with all 34 seeds unlocked, only with `garden.sacrifice` on, and only after a confirmation that explains the seed reset. A backup is made first. Never automatic.
 - Spends at most `garden.spendFraction` of the spendable bank.
 
 **Stock Market** (`minigames/market.js`, 5 s; off by default)
@@ -136,4 +156,4 @@ Every module is one file under `src/` that exposes a `tick()`.
 
 ## UI (`ui/panel.js`)
 
-The panel has three tabs: Status, Settings and Log. It updates text in place every 500 ms, and stops key presses from leaking to the game's hotkeys while you type.
+The panel has four tabs: Status, Settings, Backups (history, Restore…, Download, Delete…) and Log. It updates text in place every 500 ms, and stops key presses from leaking to the game's hotkeys while you type.
