@@ -101,7 +101,7 @@ CCA.util = {
 CCA.SETTINGS_KEY = 'CookieAutopilot.settings.v1';
 
 CCA.defaults = {
-  autoStart: true,
+  autoStart: false,           // the user must press ▶ once after installing; ▶ and ■ then remember the choice
   mode: 'hybrid',              // 'active' | 'idle' | 'hybrid'
   modules: {
     clicker: true, golden: true, purchase: true, combo: true, grimoire: true,
@@ -162,7 +162,7 @@ CCA.defaults = {
     autoReincarnate: true
   },
   lumps: { harvest: true, spend: true, reserve: 0 },
-  garden: { mode: 'auto', production: 'auto', spendFraction: 0.05, sacrifice: false },
+  garden: { mode: 'auto', production: 'auto', spendFraction: 0.05, sacrifice: false }, // sacrifice: only shows the Sacrifice button; never automatic
   market: { buyBelow: 0.6, sellAbove: 1.25, spendFraction: 0.1, brokers: true, office: true },
   dragon: { train: true, maxSacrificeMinutes: 15, auras: true, pet: true },
   seasons: { cycle: true, maxSwitchCostFraction: 0.05, santa: true },
@@ -277,24 +277,50 @@ CCA.sim = (function () {
     return n;
   }
 
+  // v2.058 achievements for total buildings, upgrades owned and the lowest building count (milk → kittens).
+  var COUNT_ACHIEVS = {
+    buildings: [[100, 'Builder'], [500, 'Architect'], [1000, 'Engineer'], [2500, 'Lord of Constructs'], [5000, 'Grand design'], [7500, 'Ecumenopolis'], [10000, 'Myriad']],
+    upgrades: [[20, 'Enhancer'], [50, 'Augmenter'], [100, 'Upgrader'], [200, 'Lord of Progress'], [300, 'The full picture'], [400, 'When there\'s nothing left to add'],
+      [500, 'Kaizen'], [600, 'Beyond quality'], [700, 'Oft we mar what\'s well']],
+    both: [[4000, 300, 'Polymath'], [8000, 400, 'Renaissance baker']],
+    min: [[1, 'One with everything'], [100, 'Centennial'], [150, 'Centennial and a half'], [200, 'Bicentennial'], [250, 'Bicentennial and a half'],
+      [300, 'Tricentennial'], [350, 'Tricentennial and a half'], [400, 'Quadricentennial'], [450, 'Quadricentennial and a half'],
+      [500, 'Quincentennial'], [550, 'Quincentennial and a half'], [600, 'Sexcentennial'], [650, 'Sexcentennial and a half'], [700, 'Septcentennial']]
+  };
+  function unwon(name) { var a = Game.Achievements[name]; return a && !a.won; }
+  /** Number of not-yet-won count achievements whose condition holds in the current (simulated) state. */
+  function countAchievsMet() {
+    var b = 0, mn = Infinity, up = Game.UpgradesOwned, n = 0;
+    for (var k in Game.Objects) { b += Game.Objects[k].amount; mn = Math.min(mn, Game.Objects[k].amount); }
+    COUNT_ACHIEVS.buildings.forEach(function (a) { if (b >= a[0] && unwon(a[1])) n++; });
+    COUNT_ACHIEVS.upgrades.forEach(function (a) { if (up >= a[0] && unwon(a[1])) n++; });
+    COUNT_ACHIEVS.both.forEach(function (a) { if (b >= a[0] && up >= a[1] && unwon(a[2])) n++; });
+    COUNT_ACHIEVS.min.forEach(function (a) { if (mn >= a[0] && unwon(a[1])) n++; });
+    return n;
+  }
+
   function withBuildings(me, n, fn) {
-    var ach = newTieredAchievs(me, me.amount, me.amount + n);
-    me.amount += n; Game.BuildingsOwned += n; Game.AchievementsOwned += ach;
+    var ach = newTieredAchievs(me, me.amount, me.amount + n), c0 = countAchievsMet();
+    me.amount += n; Game.BuildingsOwned += n;
+    ach += countAchievsMet() - c0;
+    Game.AchievementsOwned += ach;
     try { return fn(); } finally { me.amount -= n; Game.BuildingsOwned -= n; Game.AchievementsOwned -= ach; }
   }
 
   function withUpgrade(u, fn) {
-    var prev = u.bought;
+    var prev = u.bought, c0 = countAchievsMet();
     u.bought = 1;
     var counts = Game.CountsAsUpgradeOwned(u.pool);
     if (counts) Game.UpgradesOwned++;
-    try { return fn(); } finally { u.bought = prev; if (counts) Game.UpgradesOwned--; }
+    var ach = countAchievsMet() - c0;
+    Game.AchievementsOwned += ach;
+    try { return fn(); } finally { u.bought = prev; if (counts) Game.UpgradesOwned--; Game.AchievementsOwned -= ach; }
   }
 
   return {
     begin: begin, end: end, measure: measure,
     withBuildings: withBuildings, withUpgrade: withUpgrade,
-    newTieredAchievs: newTieredAchievs,
+    newTieredAchievs: newTieredAchievs, countAchievsMet: countAchievsMet,
     /** Convenience: run fn(api) inside a session, always closing it. */
     run: function (fn) {
       begin();
@@ -306,23 +332,140 @@ CCA.sim = (function () {
 })();
 
 /* ===== core/save.js ===== */
-/* core/save.js — save protection helpers. Read-only use of the game's save API:
- * Game.WriteSave(1) only *returns* the export string (main.js: "type 1 = return string only"); it does not
- * write localStorage, so the game's own autosave schedule is untouched. Nothing is ever sent over the network.
+/* core/save.js — save backups, export and (explicitly confirmed) restore.
+ *
+ * Reading: Game.WriteSave(1) only *returns* the export string (main.js: "type 1 = return string only"); it does
+ * not write localStorage, so the game's own autosave schedule is untouched.
+ * Backups: every backup gets its own timestamped localStorage key and is never overwritten. An index key lists
+ * them for the Backups tab. Nothing is ever deleted automatically and nothing is sent over the network.
+ * Restoring: only from the Backups tab, after a confirm() dialog. The string is validated first, the current
+ * state is backed up first, and the load goes through the game's own Game.ImportSaveCode() (the same code path
+ * as Options → Import save). Nothing is ever restored automatically.
  */
-CCA.save = {
-  exportString: function () { return Game.WriteSave(1); },
-  backup: function (tag) {
+CCA.save = (function () {
+  var PREFIX = 'CookieAutopilot.backup.';
+  var INDEX = 'CookieAutopilot.backups.v1';
+  var KINDS = { manual: 'Manual', ascension: 'Before ascension', 'pre-restore': 'Before a restore', sacrifice: 'Before garden sacrifice', legacy: 'Older backup' };
+
+  function readIndex() {
+    try { var a = JSON.parse(localStorage.getItem(INDEX) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  }
+  function writeIndex(a) { localStorage.setItem(INDEX, JSON.stringify(a)); }
+
+  /** Decode an export string the way Game.LoadSave does, without loading it. */
+  function validate(str) {
+    if (typeof str !== 'string' || str.length < 20) return { ok: false, why: 'empty or too short' };
+    var dec;
     try {
-      var key = 'CookieAutopilot.backup.' + (tag || 'manual');
-      localStorage.setItem(key, JSON.stringify({ t: Date.now(), v: Game.version, save: Game.WriteSave(1) }));
-      CCA.log('save', 'Backup written to localStorage["' + key + '"].');
-      return true;
-    } catch (e) { CCA.log('save', 'Backup failed: ' + e.message, 'error'); return false; }
-  },
-  download: function () {
-    var str = Game.WriteSave(1);
-    var name = (Game.bakeryName || 'bakery').replace(/[^\w-]+/g, '_') + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.txt';
+      var raw = unescape(str);
+      if (raw.split('|')[0].length < 1) return { ok: false, why: 'not a Cookie Clicker save' };
+      dec = b64_to_utf8(raw.split('!END!')[0]);
+    } catch (e) { return { ok: false, why: 'not decodable (' + e.message + ')' }; }
+    if (!dec) return { ok: false, why: 'decodes to nothing' };
+    var parts = dec.split('|');
+    var ver = parseFloat(parts[0]);
+    if (!isFinite(ver) || ver < 1) return { ok: false, why: 'no game version in the save' };
+    if (ver > Game.version + 1e-6) return { ok: false, why: 'made by a newer game version (' + ver + ')' };
+    if (parts.length < 10) return { ok: false, why: 'truncated (' + parts.length + ' sections)' };
+    var bakery = (parts[3] || '').split(';')[0] || '';
+    return { ok: true, version: ver, bakery: bakery, sections: parts.length };
+  }
+
+  /** Pick up backups written by version 1.0.0 (fixed keys, no index), without renaming or deleting them. */
+  function migrateLegacy() {
+    var idx = readIndex(), known = {};
+    idx.forEach(function (e) { known[e.key] = 1; });
+    var added = false;
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (!k || k.indexOf(PREFIX) !== 0 || known[k]) continue;
+      try {
+        var o = JSON.parse(localStorage.getItem(k));
+        if (!o || typeof o.save !== 'string') continue;
+        idx.push({ key: k, t: o.t || 0, kind: o.kind || 'legacy', note: o.note || k.slice(PREFIX.length), gv: o.v, len: o.save.length });
+        added = true;
+      } catch (e) { /* not ours */ }
+    }
+    if (added) writeIndex(idx);
+  }
+
+  function list() {
+    migrateLegacy();
+    return readIndex().filter(function (e) { return localStorage.getItem(e.key) !== null; })
+      .sort(function (a, b) { return b.t - a.t; });
+  }
+
+  function read(key) {
+    try { var o = JSON.parse(localStorage.getItem(key)); return o && typeof o.save === 'string' ? o : null; } catch (e) { return null; }
+  }
+
+  /** Write a new backup. Returns its key, or null on failure (e.g. storage full). Never overwrites. */
+  function backup(kind, note) {
+    kind = KINDS[kind] ? kind : 'manual';
+    try {
+      var str = Game.WriteSave(1);
+      var v = validate(str);
+      if (!v.ok) { CCA.log('save', 'Backup refused: the export string failed validation (' + v.why + ').', 'error'); return null; }
+      var t = Date.now();
+      var key = PREFIX + kind + '.' + new Date(t).toISOString().replace(/[:.]/g, '-');
+      for (var n = 2; localStorage.getItem(key) !== null; n++) key = key.replace(/(~\d+)?$/, '~' + n);
+      localStorage.setItem(key, JSON.stringify({ t: t, v: Game.version, kind: kind, note: note || '', save: str }));
+      var back = read(key);
+      if (!back || back.save !== str) { localStorage.removeItem(key); throw new Error('read-back did not match'); }
+      var idx = readIndex();
+      idx.push({ key: key, t: t, kind: kind, note: note || '', gv: Game.version, len: str.length, bakery: v.bakery,
+        earned: Game.cookiesEarned + Game.cookiesReset, prestige: Game.prestige });
+      writeIndex(idx);
+      CCA.log('save', 'Backup saved (' + KINDS[kind] + (note ? ', ' + note : '') + ') → localStorage["' + key + '"].');
+      return key;
+    } catch (e) {
+      CCA.log('save', 'Backup FAILED: ' + e.message + '. Free space by deleting old backups in the Backups tab.', 'error');
+      return null;
+    }
+  }
+
+  /**
+   * Restore a backup. Asks for confirmation itself (window.confirm), validates, backs up the current state,
+   * stops automation, then calls the game's own Game.ImportSaveCode(). Returns true on success.
+   */
+  function restore(key) {
+    var o = read(key);
+    if (!o) { alert('Cookie Autopilot: that backup could not be read.'); return false; }
+    var v = validate(o.save);
+    if (!v.ok) { alert('Cookie Autopilot: this backup is not a valid save (' + v.why + '). Nothing was changed.'); return false; }
+    var when = new Date(o.t).toLocaleString();
+    if (!window.confirm('Restore this backup?\n\n' + (KINDS[o.kind] || o.kind) + ' — ' + when + '\nBakery: ' + (v.bakery || '?') +
+      ', game v' + v.version + '\n\nYour CURRENT progress will be replaced. It is backed up first, and automation is stopped.')) return false;
+    var pre = backup('pre-restore', 'before restoring ' + when);
+    if (!pre) { alert('Cookie Autopilot: could not back up the current state, so nothing was restored.'); return false; }
+    if (CCA.core) CCA.core.stop();
+    var ok = false;
+    try { ok = !!Game.ImportSaveCode(o.save); } catch (e) { CCA.log('save', 'Import threw: ' + e.message, 'error'); }
+    if (ok) {
+      CCA.log('save', 'Restored backup from ' + when + ' via the game\'s own import. Automation is stopped; press ▶ when ready. The pre-restore state is in the Backups tab.');
+      if (CCA.purchase) CCA.purchase.invalidate();
+    } else {
+      CCA.log('save', 'The game rejected the import. Re-importing the pre-restore backup.', 'error');
+      try { Game.ImportSaveCode(read(pre).save); } catch (e) { /* reported below */ }
+      alert('Cookie Autopilot: the game rejected that save. Your previous state was re-imported from the automatic pre-restore backup.');
+    }
+    return ok;
+  }
+
+  function remove(key) {
+    var o = read(key);
+    if (!window.confirm('Delete this backup permanently?\n\n' + (o ? (KINDS[o.kind] || o.kind) + ' — ' + new Date(o.t).toLocaleString() : key) + '\n\nThis cannot be undone.')) return false;
+    localStorage.removeItem(key);
+    writeIndex(readIndex().filter(function (e) { return e.key !== key; }));
+    CCA.log('save', 'Deleted backup ' + key + '.');
+    return true;
+  }
+
+  function download(key) {
+    var str = key ? (read(key) || {}).save : Game.WriteSave(1);
+    if (!str) return;
+    var t = key ? new Date((read(key) || {}).t) : new Date();
+    var name = (Game.bakeryName || 'bakery').replace(/[^\w-]+/g, '_') + '-' + t.toISOString().replace(/[:.]/g, '-') + '.txt';
     var a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([str], { type: 'text/plain' }));
     a.download = name;
@@ -330,7 +473,13 @@ CCA.save = {
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
     CCA.log('save', 'Exported save to ' + name + ' (local download only).');
   }
-};
+
+  return {
+    KINDS: KINDS,
+    exportString: function () { return Game.WriteSave(1); },
+    validate: validate, backup: backup, list: list, read: read, restore: restore, remove: remove, download: download
+  };
+})();
 
 /* ===== engines/clicker.js ===== */
 /* engines/clicker.js — big-cookie clicking engine.
@@ -351,6 +500,7 @@ CCA.clicker = (function () {
     var bm = CCA.util.buffMults();
     var clickBuff = bm.click > 1.5 || !!Game.buffs['Devastation'];
     if (mode === 'idle' && !c.clickInIdle && !clickBuff) { target = 0; reason = 'idle mode'; return; }
+    if (CCA.purchase && CCA.purchase.veilHeld && CCA.purchase.veilHeld()) { target = 0; reason = 'keeping the Shimmering veil intact'; return; }
     if (clickBuff && c.boostDuringBuffs) { target = 50; reason = 'click buff ×' + CCA.util.fmt(bm.click) + ' — max throughput'; return; }
     if (CCA.combo && CCA.combo.state && CCA.combo.state.active) { target = 50; reason = 'combo active'; return; }
     if (c.autoThrottle) {
@@ -424,6 +574,9 @@ CCA.golden = (function () {
     tick: function () {
       if (CCA.util.gameBusy()) return;
       var cfg = CCA.cfg();
+      // An intact Shimmering veil (+50% CpS) breaks when any golden cookie or reindeer is clicked; in idle
+      // mode the bot keeps it (see purchase.veilHeld).
+      if (CCA.purchase && CCA.purchase.veilHeld && CCA.purchase.veilHeld()) return;
       for (var i = 0; i < Game.shimmers.length; i++) {
         var s = Game.shimmers[i];
         if (s.popped) continue;
@@ -462,10 +615,12 @@ CCA.golden = (function () {
 /* engines/purchase.js — economic purchase optimizer for buildings and upgrades.
  *
  * Every candidate (1/10/100/max of each building, every store upgrade) is evaluated with the game's own
- * price functions (getSumPrice / getPrice include discounts, free buildings, rounding) and the exact
+ * price rules (per-unit rounding exactly as Building.buy charges, with live discounts and free buildings) and the exact
  * CpS + cookies-per-click it would produce (CCA.sim → Game.CalculateGains, buffs stripped).
  *
- *   gain      = ΔCpS + clickRate × Δ(cookies per click) + strategic value (golden-cookie upgrades …)
+ *   gain      = Δ(realised income) + research option value + strategic value, where realised income =
+ *               CpS × wrinkler factor + clickRate × cookies per click + golden-cookie and reindeer income,
+ *               all measured with the candidate applied (see wrinklerFactor, gcIncome, reindeerIncome, chainFrom)
  *   wait      = max(0, price − spendable) / income
  *   payback   = wait + price / gain             ← ranking metric (lower is better)
  *   value(H)  = gain × max(0, H − wait) − price  ← reported for each configured horizon
@@ -484,7 +639,7 @@ CCA.purchase = (function () {
   // Upgrades never bought by the optimizer (handled by other modules or are switches/selectors).
   var EXCLUDE = {
     'Chocolate egg': 1, 'Elder Pledge': 1, 'Elder Covenant': 1, 'Revoke Elder Covenant': 1,
-    'Golden switch [off]': 1, 'Golden switch [on]': 1, 'Shimmering veil [off]': 1, 'Shimmering veil [on]': 1,
+    'Golden switch [off]': 1, 'Golden switch [on]': 1, 'Shimmering veil [on]': 1,
     'Sugar frenzy': 1, 'Festive biscuit': 1, 'Ghostly biscuit': 1, 'Lovesick biscuit': 1, 'Fool\'s biscuit': 1,
     'Bunny biscuit': 1, 'Background selector': 1, 'Milk selector': 1, 'Golden cookie sound selector': 1,
     'Jukebox': 1, 'Shimmering veil': 1
@@ -492,11 +647,11 @@ CCA.purchase = (function () {
   var WRATH_RESEARCH = { 'One mind': 1, 'Communal brainsweep': 1, 'Elder Pact': 1 };
 
   // Strategic value of upgrades the CpS formula can't see, as a fraction of base income.
-  // Golden-cookie value scales with how much the current mode exploits golden cookies.
+  // Golden-cookie upgrades are not here: they are valued by the golden cookie model below (gcIncome).
   var STRATEGIC = {
-    'Lucky day': { gc: 0.15 }, 'Serendipity': { gc: 0.15 }, 'Get lucky': { gc: 0.25 },
-    'Golden goose egg': { gc: 0.05 }, 'Dragon fang': { gc: 0.03 }, 'Green yeast digestives': { gc: 0.02 },
-    'Wrinklerspawn': { wr: 0.05 }, 'Sacrilegious corruption': { wr: 0.05 }, 'Elder spice': { wr: 0.05 },
+    // Unlocks the dragon (its auras and drops); costs 25 cookies, so any positive value buys it.
+    'A crumbly egg': { flat: 0.05 }, 'Dragon teddy bear': { flat: 0.003 }, 'Omelette': { flat: 0.002 },
+    'Sacrificial rolling pins': { pledge: 0.005 },
     'Faberge egg': { flat: 0.01 }, 'Toy workshop': { flat: 0.01 }, 'Season savings': { flat: 0.01 },
     'Santa\'s bottomless bag': { flat: 0.005 }, 'Naughty list': { flat: 0.005 },
     'Ichor syrup': { flat: 0.01 }, 'Sugar craving': { flat: 0.01 }, 'Lucky grandmas': { flat: 0 }
@@ -509,7 +664,177 @@ CCA.purchase = (function () {
     if (cfg.mode === 'hybrid') return 0.7;
     return U.godLevel('asceticism') ? 0 : 0.2;
   }
-  function wrWeight() { return CCA.cfg().mode === 'active' ? 0.3 : 1; }
+
+  // ---- Golden cookie value model -------------------------------------------------------------------
+  // Expected golden-cookie income in cookies/s, from the game's own v2.058 rules, so that upgrades which
+  // change golden cookies (Lucky day, Serendipity, Get lucky, …) are valued by what they actually add:
+  //   interval: the spawn timer from shimmerTypes.golden.getMinTime/getMaxTime (which read Game.Has, so
+  //             inside sim.withUpgrade they include the candidate) and the per-frame spawn chance
+  //             ((t − min)/(max − min))^5; the timer restarts when the cookie is popped.
+  //   outcomes: the game's outcome list (Frenzy, Lucky, Click frenzy, building special, chain/storm,
+  //             dragon auras; wrath cookies when the Grandmapocalypse is on), each equally likely.
+  //   values:   Frenzy 6 × CpS × 77 s, Lucky min(15% of bank, 900 s CpS) with the bank at least the
+  //             reserve, Click frenzy 776 × click income × 13 s, building special (amount/10) × CpS × 30 s,
+  //             durations × the game's effect-duration multiplier. Chain and storm are counted
+  //             conservatively as one Lucky each. Combos of several buffs are not counted (conservative).
+  // The result is multiplied by the mode's gcWeight() (how fully the bot exploits golden cookies).
+  var spawnCache = {};
+  /** Expected frames from a timer restart to the spawn, for the game's spawn hazard. */
+  function meanSpawnFrames(min, max) {
+    var key = min + ':' + max;
+    if (spawnCache[key] !== undefined) return spawnCache[key];
+    var span = Math.max(1, max - min), e = min + 1, s = 1;
+    for (var t = min + 1; s > 1e-12 && t <= max + 1; t++) { s *= 1 - Math.min(1, Math.pow((t - min) / span, 5)); e += s; }
+    return (spawnCache[key] = e);
+  }
+  function gcIntervalSec(wrath) {
+    var G = Game.shimmerTypes && Game.shimmerTypes['golden'];
+    if (!G || !G.getMinTime) return Infinity;
+    var me = { wrath: wrath ? 1 : 0 };
+    return meanSpawnFrames(G.getMinTime(me), G.getMaxTime(me)) / Game.fps + 1; // +1 s for the pop
+  }
+  function effDurMod(wrath) {
+    var m = 1;
+    if (Game.Has('Get lucky')) m *= 2;
+    if (Game.Has('Lasting fortune')) m *= 1.1;
+    if (Game.Has('Lucky digit')) m *= 1.01;
+    if (Game.Has('Lucky number')) m *= 1.01;
+    if (Game.Has('Green yeast digestives')) m *= 1.01;
+    if (Game.Has('Lucky payout')) m *= 1.01;
+    m *= 1 + Game.auraMult('Epoch Manipulator') * 0.05;
+    m *= Game.eff(wrath ? 'wrathCookieEffDur' : 'goldenCookieEffDur');
+    var g = U.godLevel('decadence');
+    if (g === 1) m *= 1.07; else if (g === 2) m *= 1.05; else if (g === 3) m *= 1.02;
+    return m;
+  }
+  function gainMult(wrath) {
+    var m = wrath ? 1 + Game.auraMult('Unholy Dominion') * 0.1 : 1 + Game.auraMult('Ancestral Metamorphosis') * 0.1;
+    if (Game.Has('Green yeast digestives')) m *= 1.01;
+    if (Game.Has('Dragon fang')) m *= 1.03;
+    return m * Game.eff(wrath ? 'wrathCookieGain' : 'goldenCookieGain');
+  }
+  /** Average over the game's random outcome list: base outcomes always present, opts = [[chance, values]]. */
+  function outcomeAverage(base, opts) {
+    var total = 0, n = opts.length;
+    for (var mask = 0; mask < (1 << n); mask++) {
+      var p = 1, vals = base.slice();
+      for (var i = 0; i < n; i++) {
+        if (mask & (1 << i)) { p *= opts[i][0]; vals = vals.concat(opts[i][1]); } else p *= 1 - opts[i][0];
+      }
+      if (p <= 0) continue;
+      var s = 0; for (var j = 0; j < vals.length; j++) s += vals[j];
+      total += p * s / vals.length;
+    }
+    return total;
+  }
+  /** Expected cookies per golden (or wrath) cookie. Craw: the game's CpS (caps Lucky and Ruin); C: realised
+   *  production, including what wrinklers store (CpS buffs multiply it); K: click income; B: bank. */
+  function gcValue(Craw, C, K, B, wrath) {
+    var d = effDurMod(wrath), mult = gainMult(wrath);
+    function dur(s) { return Math.ceil(s * d); }
+    var lucky = mult * Math.min(B * 0.15, Craw * 900) + 13;
+    var bs = 0, nb = 0, bsDebuff = 0;
+    for (var k in Game.Objects) {
+      var o = Game.Objects[k];
+      if (o.amount >= 10) { nb++; bs += (o.amount / 10) * C * dur(30); bsDebuff -= (1 - 1 / (o.amount / 10 + 1)) * C * dur(30); }
+    }
+    if (nb) { bs /= nb; bsDebuff /= nb; }
+    var harvest = 14 * C * dur(60), flight = 1110 * K * dur(10);
+    var chainStorm = [lucky, lucky];
+    var pChain = Game.cookiesEarned >= 100000 ? 0.03 : 0;
+    var opts;
+    if (!wrath) {
+      opts = [[pChain, chainStorm], [0.1, [776 * K * dur(13)]]];
+      if (Game.BuildingsOwned >= 10 && nb) opts.push([0.25, [bs]]);
+      opts.push([0.19 * Game.auraMult('Reaper of Fields'), [harvest]], [0.19 * Game.auraMult('Dragonflight'), [flight]]);
+      return outcomeAverage([6 * C * dur(77), lucky], opts);
+    }
+    var clot = -0.5 * C * dur(66), ruin = -Math.min(B * 0.05, Craw * 600);
+    var base = [clot, lucky, ruin];
+    if (U.godLevel('scorn')) base = base.concat([clot, ruin, clot, ruin]);
+    opts = [[0.3, [665 * C * dur(6)].concat(chainStorm)], [0.7 * pChain, chainStorm], [0.1, [776 * K * dur(13)]], [0.1, [0]]];
+    if (Game.BuildingsOwned >= 10 && nb) opts.push([0.25, [0.7 * bs + 0.3 * bsDebuff]]);
+    opts.push([0.05 * Game.auraMult('Reaper of Fields'), [harvest]], [0.05 * Game.auraMult('Dragonflight'), [flight]]);
+    return outcomeAverage(base, opts);
+  }
+  /** Expected golden-cookie income (cookies/s), weighted by gcWeight(); w = elder wrath level. */
+  function gcIncome(Craw, C, K, bank, gcw, w) {
+    // No golden cookies spawn while the Golden switch is on ('Golden switch [off]' bought = switch on).
+    if (!gcw || !(Craw > 0) || veilHeld() || Game.Has('Golden switch [off]')) return 0;
+    if (w === undefined) w = Game.elderWrath;
+    var pw = (U.godLevel('scorn') || w >= 3) ? 1 : w === 2 ? 2 / 3 : w === 1 ? 1 / 3 : 0;
+    var v = (1 - pw) * gcValue(Craw, C, K, bank, false) + pw * gcValue(Craw, C, K, bank, true);
+    var T = (1 - pw) * gcIntervalSec(false) + pw * gcIntervalSec(true);
+    return isFinite(T) && T > 0 ? gcw * v / T : 0;
+  }
+
+  // ---- Reindeer (Christmas) -----------------------------------------------------------------------
+  // v2.058: a reindeer pays max(25, 60 s of CpS) (×2 with Ho ho ho-flavored frosting), on the same kind of
+  // spawn timer as golden cookies (3–6 min, halved by Reindeer baking grounds). Only counted during
+  // Christmas, when the bot pops reindeer.
+  function reindeerIncome(Craw) {
+    var cfg = CCA.cfg(), R = Game.shimmerTypes && Game.shimmerTypes['reindeer'];
+    if (Game.season !== 'christmas' || !cfg.modules.golden || !cfg.golden.reindeer || veilHeld() || !R || !R.getMinTime) return 0;
+    var T = meanSpawnFrames(R.getMinTime({}), R.getMaxTime({})) / Game.fps + 1;
+    var moni = Math.max(25, Craw * 60) * (Game.Has('Ho ho ho-flavored frosting') ? 2 : 1) * Game.eff('reindeerGain');
+    return moni / T;
+  }
+
+  // ---- Shimmering veil ------------------------------------------------------------------------------
+  // The veil (+50% CpS) breaks when the big cookie, a golden cookie or a reindeer is clicked. In idle mode
+  // without idle clicking the bot clicks none of them, so it turns the veil on and then keeps it intact.
+  function veilWanted() {
+    var cfg = CCA.cfg();
+    return cfg.mode === 'idle' && !cfg.clicker.clickInIdle && Game.Has('Shimmering veil');
+  }
+  function veilHeld() { return veilWanted() && Game.Has('Shimmering veil [off]'); }
+
+  // ---- Wrinklers --------------------------------------------------------------------------------------
+  // v2.058: with n wrinklers attached, CpS shown in the bank drops by c = min(1, n × 1/20) (× wrinklerEat
+  // effects, × Dragon Guts), but every wrinkler stores c × CpS and pays it back × popMult when popped.
+  // Realised production is therefore CpS × (1 − c + popMult × n × c): about 6× with 10 wrinklers. The bot
+  // pops them for purchases and before ascending, so that value is real. New wrinklers spawn only while
+  // the elder wrath is > 0, each empty slot with chance 0.00001 × wrath per frame; the factor is averaged
+  // over WR_HORIZON as the empty slots fill. Shiny wrinklers are counted like normal ones (conservative
+  // only when popping shinies is allowed).
+  var WR_HORIZON = 4 * 3600;
+  /** The elder wrath the grandma policy leads to (One mind / Communal brainsweep / Elder Pact). */
+  function targetWrath() {
+    if (Game.Has('Elder Covenant') || Game.Objects['Grandma'].amount === 0) return 0;
+    var full = Game.Has('One mind') + Game.Has('Communal brainsweep') + Game.Has('Elder Pact');
+    return grandmaPolicy() === 'embrace' ? Math.max(Game.elderWrath, full) : Math.min(Game.elderWrath, full);
+  }
+  function wrinklerFactor(wrath) {
+    var s1 = (1 / 20) * Game.eff('wrinklerEat') * (1 + Game.auraMult('Dragon Guts') * 0.2);
+    var max = Game.getWrinklersMax(), n0 = 0;
+    for (var i = 0; i < Game.wrinklers.length; i++) if (Game.wrinklers[i].phase > 0 && Game.wrinklers[i].hp > 0) n0++;
+    n0 = Math.min(n0, max);
+    var pm = CCA.wrinklers.popMult({ type: 0 });
+    function f(n) { var c = Math.min(1, n * s1); return 1 - c + pm * n * c; }
+    if (!wrath || n0 >= max) return f(n0);
+    var lam = 0.00001 * wrath * Game.eff('wrinklerSpawn') * Game.fps;
+    if (Game.Has('Unholy bait')) lam *= 5;
+    var g = U.godLevel('scorn');
+    if (g === 1) lam *= 2.5; else if (g === 2) lam *= 2; else if (g === 3) lam *= 1.5;
+    if (Game.Has('Wrinkler doormat')) lam = 0.1 * Game.fps;
+    var acc = 0, N = 48;
+    for (var k = 0; k < N; k++) { var t = (k + 0.5) / N * WR_HORIZON; acc += f(max - (max - n0) * Math.exp(-lam * t)); }
+    return acc / N;
+  }
+
+  // ---- Research chain ---------------------------------------------------------------------------------
+  // Bingo center starts the research chain; each research upgrade starts the next one when bought, and each
+  // takes 30 min (3 min with Persistent memory). An upgrade in the chain is also worth what it unlocks:
+  // for each later item j, max(0, gain_j × (H − t_j) − price_j) / H, with t_j its research delay and
+  // H = RESEARCH_HORIZON. gain_j is measured with the simulator with every earlier item bought, so One
+  // mind carries the wrinklers it brings (under the embrace policy).
+  var RESEARCH = ['Bingo center/Research facility', 'Specialized chocolate chips', 'Designer cocoa beans', 'Ritual rolling pins',
+    'Underworld ovens', 'One mind', 'Exotic nuts', 'Communal brainsweep', 'Arcane sugar', 'Elder Pact'];
+  var RESEARCH_HORIZON = 8 * 3600;
+  function researchStepSec() {
+    if (Game.Has('Ultrascience')) return 5;
+    return (Game.baseResearchTime || Game.fps * 1800) / Game.fps / (Game.Has('Persistent memory') ? 10 : 1);
+  }
 
   function grandmaPolicy() {
     var p = CCA.cfg().grandma.policy;
@@ -519,6 +844,7 @@ CCA.purchase = (function () {
 
   function excluded(u) {
     if (EXCLUDE[u.name]) return 'reserved for another module';
+    if (u.name === 'Shimmering veil [off]') return veilWanted() ? null : 'veil breaks on clicks (idle mode only)';
     if (u.pool === 'toggle' || u.pool === 'debug' || u.pool === 'prestige' || u.pool === 'prestigeDecor' || u.pool === 'unused') return 'switch/selector';
     if (u.choicesFunction) return 'selector';
     if (u.priceLumps > 0) return 'costs sugar lumps';
@@ -553,18 +879,26 @@ CCA.purchase = (function () {
 
   function signature() {
     var s = Game.BuildingsOwned + '|' + Game.UpgradesOwned + '|' + Game.UpgradesInStore.length + '|' + Game.AchievementsOwned + '|' +
-      Game.dragonAura + ',' + Game.dragonAura2 + '|' + Math.round(Game.cookies / Math.max(Game.cookiesPs * 30, 1)) + '|' + CCA.cfg().mode;
+      Game.dragonAura + ',' + Game.dragonAura2 + '|' + Math.round(Game.cookies / Math.max(Game.cookiesPs * 30, 1)) + '|' + CCA.cfg().mode + '|' +
+      Game.wrinklers.filter(function (w) { return w.phase > 0; }).length + '|' + Game.elderWrath + '|' + Game.season + '|' + Game.Has('Shimmering veil [off]');
     var T = U.minigame('Temple'); if (T) s += '|' + T.slot.join(',');
     return s;
   }
 
+  // Exactly what Building.buy(n) charges: buy() rounds each unit up separately, while the game's own
+  // getSumPrice(n) rounds the batch once, so getSumPrice under-reports bulk buys by up to n cookies.
+  function unitPrice(me, i) {
+    return Math.ceil(Game.modifyBuildingPrice(me, me.basePrice * Math.pow(Game.priceIncrease, Math.max(0, i - me.free))));
+  }
+  function exactPrice(me, n) {
+    var p = 0;
+    for (var i = me.amount; i < me.amount + n; i++) p += unitPrice(me, i);
+    return p;
+  }
   function maxAffordable(me, budget) {
-    if (me.getSumPrice(1) > budget) return 0;
-    var lo = 1, hi = 1;
-    while (hi < 1000 && me.getSumPrice(hi * 2) <= budget) hi *= 2;
-    hi = Math.min(hi * 2, 1000);
-    while (lo < hi) { var mid = Math.ceil((lo + hi) / 2); if (me.getSumPrice(mid) <= budget) lo = mid; else hi = mid - 1; }
-    return lo;
+    var p = 0, n = 0;
+    while (n < 1000) { var u = unitPrice(me, me.amount + n); if (p + u > budget) break; p += u; n++; }
+    return n;
   }
 
   function evaluate() {
@@ -573,48 +907,79 @@ CCA.purchase = (function () {
     var res = reserve();
     var spendable = Math.max(0, Game.cookies - res);
     var inc = income();
-    var gcw = gcWeight(), wrw = wrWeight();
+    var gcw = gcWeight();
     var list = [];
 
+    // Prices come from the LIVE game state, before the simulator strips buffs: Everything must go,
+    // Crafty pixies / Nasty goblins and Haggler's luck / misery are buffs, and Game.modifyBuildingPrice /
+    // Upgrade.getPrice read them via Game.hasBuff. Only the *gains* are measured unbuffed, inside the sim.
+    var cands = [];
+    for (var i in Game.Objects) {
+      var me = Game.Objects[i];
+      if (me.locked) continue;
+      var seen = {};
+      var nMax = maxAffordable(me, spendable);
+      [1, 10, 100, nMax].forEach(function (n) {
+        if (n < 1 || seen[n]) return; seen[n] = 1;
+        cands.push({ kind: 'building', obj: me, n: n, price: exactPrice(me, n) });
+      });
+    }
+    for (var j = 0; j < Game.UpgradesInStore.length; j++) {
+      var u = Game.UpgradesInStore[j];
+      if (u.bought || excluded(u)) continue;
+      cands.push({ kind: 'upgrade', obj: u, n: 1, price: u.getPrice() });
+    }
+
     CCA.sim.run(function (S) {
-      var base = S.measure();
-      var baseVal = base.cps * (1 - base.sucked) + rate * base.click;
-      var baseEff = Math.max(baseVal, 1e-9);
-
-      function push(kind, obj, n, price) {
-        var r = (kind === 'building')
-          ? S.withBuildings(obj, n, S.measure)
-          : S.withUpgrade(obj, S.measure);
-        var dCps = r.cps * (1 - r.sucked) - base.cps * (1 - base.sucked);
-        var dClick = r.click - base.click;
-        var gain = dCps + rate * dClick;
-        var note = '';
-        if (kind === 'upgrade' && STRATEGIC[obj.name]) {
-          var st = STRATEGIC[obj.name], extra = 0;
-          if (st.gc) extra += st.gc * gcw * baseEff;
-          if (st.wr) extra += st.wr * wrw * baseEff * Math.min(1, Game.elderWrath);
-          if (st.flat) extra += st.flat * baseEff;
-          if (extra > 0) { gain += extra; note = 'strategic value ≈ ' + U.fmt(extra) + '/s'; }
-        }
-        list.push({ kind: kind, obj: obj, name: kind === 'building' ? obj.name : obj.dname || obj.name, n: n, price: price,
-          dCps: dCps, dClick: dClick, gain: gain, pct: gain / baseEff, note: note });
+      // Every candidate is valued as the change in realised income: production (CpS × wrinkler factor),
+      // clicks, golden cookies and reindeer, each measured in the state with the candidate applied, so
+      // upgrades that change wrinklers, golden cookies or reindeer are valued through the same models.
+      var bank = Math.max(Game.cookies, res), allowTech = cfg.purchase.allowTech;
+      function value(m) {
+        var w = targetWrath(), wf = wrinklerFactor(w);
+        var prod = m.cps * wf, clk = rate * m.click;
+        var gc = gcIncome(m.cps, prod, clk, bank, gcw, w) + reindeerIncome(m.cps);
+        return { prod: prod, clk: clk, gc: gc, wf: wf, total: prod + clk + gc };
       }
-
-      for (var i in Game.Objects) {
-        var me = Game.Objects[i];
-        if (me.locked) continue;
-        var seen = {};
-        var nMax = maxAffordable(me, spendable);
-        [1, 10, 100, nMax].forEach(function (n) {
-          if (n < 1 || seen[n]) return; seen[n] = 1;
-          push('building', me, n, me.getSumPrice(n));
+      function now() { return value(S.measure()); }
+      var mb = S.measure(), vb = value(mb);
+      var baseEff = Math.max(vb.total, 1e-9), step = researchStepSec();
+      // Option value of the rest of the research chain after RESEARCH[j - 1], at delay t.
+      function chainFrom(j, t) {
+        if (j >= RESEARCH.length || t >= RESEARCH_HORIZON) return 0;
+        var nu = Game.Upgrades[RESEARCH[j]];
+        if (!nu) return 0;
+        if (nu.bought) return chainFrom(j + 1, t);
+        var tj = t + step, v0 = now().total, price = nu.getPrice();
+        return S.withUpgrade(nu, function () {
+          var g = now().total - v0;
+          return Math.max(0, g * (RESEARCH_HORIZON - tj) - price) / RESEARCH_HORIZON + chainFrom(j + 1, tj);
         });
       }
-      for (var j = 0; j < Game.UpgradesInStore.length; j++) {
-        var u = Game.UpgradesInStore[j];
-        if (u.bought || excluded(u)) continue;
-        push('upgrade', u, 1, u.getPrice());
-      }
+
+      cands.forEach(function (c) {
+        var kind = c.kind, obj = c.obj, chain = 0;
+        var ri = kind === 'upgrade' && allowTech ? RESEARCH.indexOf(obj.name) : -1;
+        var r = (kind === 'building')
+          ? S.withBuildings(obj, c.n, function () { var m = S.measure(); m.v = value(m); return m; })
+          : S.withUpgrade(obj, function () { var m = S.measure(); m.v = value(m); if (ri >= 0) chain = chainFrom(ri + 1, 0); return m; });
+        var v = r.v;
+        var dCps = v.prod - vb.prod, dClick = r.click - mb.click;
+        var gain = v.total - vb.total;
+        var notes = [];
+        var dGc = v.gc - vb.gc, dWr = r.cps * (v.wf - vb.wf);
+        if (Math.abs(dGc) > Math.abs(gain) * 0.05 && dGc > 0) notes.push('golden cookies/reindeer +' + U.fmt(dGc) + '/s');
+        if (Math.abs(dWr) > Math.abs(gain) * 0.05 && dWr > 0) notes.push('wrinklers +' + U.fmt(dWr) + '/s');
+        if (chain > 0) { gain += chain; notes.push('unlocks research worth ≈ ' + U.fmt(chain) + '/s'); }
+        if (kind === 'upgrade' && STRATEGIC[obj.name]) {
+          var st = STRATEGIC[obj.name], extra = 0;
+          if (st.flat) extra += st.flat * baseEff;
+          if (st.pledge && grandmaPolicy() === 'pledge') extra += st.pledge * baseEff;
+          if (extra > 0) { gain += extra; notes.push('strategic value ≈ ' + U.fmt(extra) + '/s'); }
+        }
+        list.push({ kind: kind, obj: obj, name: kind === 'building' ? obj.name : obj.dname || obj.name, n: c.n, price: c.price,
+          dCps: dCps, dClick: dClick, gain: gain, pct: gain / baseEff, note: notes.join(', ') });
+      });
     });
 
     list.forEach(function (c) {
@@ -641,6 +1006,11 @@ CCA.purchase = (function () {
       var before = c.obj.amount;
       U.buyModeGuard(function () { c.obj.buy(c.n); });
       ok = c.obj.amount > before;
+    } else if (c.obj.clickFunction && WRATH_RESEARCH[c.obj.name]) {
+      // One mind asks for confirmation in the game's own prompt; buy() without bypass only opens that prompt
+      // (again on every tick). The grandma policy and the "Buy research" setting are the bot's confirmation.
+      ok = !!c.obj.buy(1);
+      if (ok) CCA.log('purchase', 'Confirmed "' + c.obj.name + '" (starts the Grandmapocalypse) per grandma policy "' + grandmaPolicy() + '" and the Buy research setting.');
     } else {
       ok = !!c.obj.buy();
     }
@@ -658,9 +1028,9 @@ CCA.purchase = (function () {
     var bought = {}, total = 0, spent = 0, t0 = performance.now();
     while (total < 200 && performance.now() - t0 < 15) {
       var pick = null, pr = Infinity;
-      for (var i = 0; i < cands.length; i++) { var r = cands[i].obj.getSumPrice(1) / cands[i].gain; if (r < pr) { pr = r; pick = cands[i]; } }
+      for (var i = 0; i < cands.length; i++) { var r = unitPrice(cands[i].obj, cands[i].obj.amount) / cands[i].gain; if (r < pr) { pr = r; pick = cands[i]; } }
       if (!pick || pr > bar) break;
-      var price = pick.obj.getSumPrice(1);
+      var price = unitPrice(pick.obj, pick.obj.amount);
       if (price > Game.cookies - ev.reserve) break;
       var before = pick.obj.amount;
       U.buyModeGuard(function () { pick.obj.buy(1); });
@@ -698,7 +1068,12 @@ CCA.purchase = (function () {
   return {
     reserve: reserve,
     evaluate: evaluate,
+    exactPrice: exactPrice,
     grandmaPolicy: grandmaPolicy,
+    gcModel: { income: gcIncome, interval: gcIntervalSec, value: gcValue, weight: gcWeight },
+    models: { wrinklerFactor: wrinklerFactor, targetWrath: targetWrath, reindeerIncome: reindeerIncome, veilHeld: veilHeld, veilWanted: veilWanted, researchStepSec: researchStepSec },
+    veilHeld: veilHeld,
+    _buy: buy, // for tests
     invalidate: function () { cache.sig = ''; },
     restoreTargets: function () { return restoreTargets; },
     setRestore: function (name, amount) { restoreTargets[name] = Math.max(restoreTargets[name] || 0, amount); restoreUntil = Date.now() + 3600 * 1000; },
@@ -1137,17 +1512,57 @@ CCA.wrinklers = (function () {
     return out;
   }
 
+  /**
+   * Pop wrinklers and collect their cookies *synchronously*, through the game's own death code.
+   *
+   * In v2.058 a wrinkler is only paid out inside Game.UpdateWrinklers() (`if (me.hp<=0.5 && me.phase>0)`:
+   * multiplier, drops, Game.Earn(me.sucked), then `phase=0; sucked=0`). Setting hp alone defers that to the
+   * next game frame, so we call Game.UpdateWrinklers() once ourselves. The death branch clears phase and
+   * sucked, so the game's next frame cannot pay the same wrinkler twice. Wrinklers not in `entries`
+   * (e.g. shiny ones) keep hp > 0.5 and are not touched by the death branch.
+   *
+   * Returns { n, expected, gained, ok }. ok means every target died and Game.cookiesEarned rose by the
+   * expected payout (within floating-point tolerance).
+   */
   function pop(entries, why) {
-    var total = 0, n = 0;
-    entries.forEach(function (e) { e.w.hp = -10; total += e.value; n++; });
-    if (n) { lastPop = Date.now(); CCA.log('wrinklers', 'Popped ' + n + ' wrinkler' + (n > 1 ? 's' : '') + ' for ≈' + U.fmt(total) + ' — ' + why + '.'); }
-    return total;
+    var res = { n: 0, expected: 0, gained: 0, ok: true };
+    if (!entries.length) return res;
+    var targets = entries.map(function (e) { return e.w; });
+    targets.forEach(function (w) { res.expected += w.sucked * popMult(w); });
+    var earned0 = Game.cookiesEarned;
+    targets.forEach(function (w) { w.hp = -10; });
+    try { Game.UpdateWrinklers(); }
+    catch (err) { res.ok = false; CCA.log('wrinklers', 'Game.UpdateWrinklers failed: ' + err.message, 'error'); }
+    res.gained = Game.cookiesEarned - earned0;
+    res.n = targets.length;
+    var allDead = targets.every(function (w) { return w.phase === 0 && w.sucked === 0; });
+    // The loop body feeds a phase-2 wrinkler one more frame (cookiesPs/fps × cpsSucked) before its death
+    // check, so the payout may exceed the pre-pop value by at most that much per wrinkler.
+    var oneFrame = 0;
+    targets.forEach(function (w) { oneFrame += (Game.cookiesPs / Game.fps) * Game.cpsSucked * popMult(w); });
+    // A double cannot resolve differences far below the bank's magnitude: at a 1e20 bank one ulp is ~16k
+    // cookies, so allow a few ulps of Game.cookiesEarned on top of the relative tolerance.
+    var tol = Math.max(1, Math.abs(res.expected) * 1e-9, Math.abs(earned0) * Number.EPSILON * 8);
+    if (!allDead || res.gained < res.expected - tol || res.gained > res.expected + oneFrame * 1.01 + tol) res.ok = false;
+    lastPop = Date.now();
+    CCA.log('wrinklers', 'Popped ' + res.n + ' wrinkler' + (res.n > 1 ? 's' : '') + ' for ' + U.fmt(res.gained) + ' — ' + why + '.' +
+      (res.ok ? '' : ' Payout check FAILED (expected ' + U.fmt(res.expected) + (allDead ? '' : ', some wrinklers still alive') + ').'), res.ok ? 'info' : 'error');
+    return res;
+  }
+
+  // True while a shiny wrinkler lives and popping shinies is not allowed. The game pops every wrinkler when
+  // the last Grandma is sold or sacrificed, and when Elder Pledge/Covenant is bought (Game.CollectWrinklers).
+  function shinyProtected() {
+    return !CCA.cfg().wrinklers.allowShiny && list().some(function (e) { return e.shiny; });
   }
 
   function grandmaPolicyTick() {
     var policy = CCA.purchase.grandmaPolicy();
     var pledge = Game.Upgrades['Elder Pledge'], cov = Game.Upgrades['Elder Covenant'], revoke = Game.Upgrades['Revoke Elder Covenant'];
     var spend = Game.cookies - CCA.purchase.reserve();
+    // Elder Pledge and Elder Covenant call Game.CollectWrinklers(), which pops every wrinkler, shiny ones
+    // included. Don't buy either while a shiny is alive and popping shinies isn't allowed.
+    if (shinyProtected() && policy !== 'embrace') return;
     if (policy === 'covenant') {
       if (cov && cov.unlocked && !cov.bought && cov.getPrice() <= spend) { if (cov.buy()) CCA.log('wrinklers', 'Signed the Elder Covenant (policy: covenant).'); }
       else if (pledge && pledge.unlocked && !pledge.bought && Game.elderWrath > 0 && pledge.getPrice() <= spend * 0.1) { if (pledge.buy()) CCA.log('wrinklers', 'Elder Pledge while the Covenant is unaffordable.'); }
@@ -1165,6 +1580,9 @@ CCA.wrinklers = (function () {
 
   return {
     list: list,
+    popMult: popMult,
+    shinyProtected: shinyProtected,
+    /** Pops every live wrinkler (shiny ones only if includeShiny) and returns pop()'s verification result. */
     popAll: function (why, includeShiny) {
       return pop(list().filter(function (e) { return includeShiny || !e.shiny; }), why);
     },
@@ -1222,6 +1640,7 @@ CCA.ascension = (function () {
   var U = CCA.util;
   var phase = 'idle'; // idle | preparing | ascending | heaven | reincarnating
   var phaseAt = 0;
+  var holdUntil = 0; // after an aborted attempt, wait before trying again
 
   var MILESTONES = [
     ['Legacy', 'Heavenly cookies', 'How to bake your dragon', 'Box of brand biscuits', 'Tin of british tea biscuits', 'Box of macarons', 'Heavenly luck', 'Permanent upgrade slot I', 'Heralds'],
@@ -1306,28 +1725,52 @@ CCA.ascension = (function () {
   }
 
   function backup(tag) {
-    try {
-      var str = Game.WriteSave(1);
-      var key = 'CookieAutopilot.backup.' + tag;
-      localStorage.setItem(key, JSON.stringify({ t: Date.now(), v: Game.version, save: str }));
-      CCA.log('ascension', 'Save backed up to localStorage["' + key + '"] before ' + tag + '.');
-      return true;
-    } catch (e) { CCA.log('ascension', 'Backup failed: ' + e.message, 'error'); return false; }
+    return !!CCA.save.backup('ascension', 'automatic, before ' + (tag || 'ascension'));
   }
 
+  /**
+   * Last steps before Game.Ascend, strictly in this order, each verified:
+   *   1. pop wrinklers (shiny only if allowed); their payout is processed synchronously by the game's own
+   *      death code and checked against the expected amount (see CCA.wrinklers.pop);
+   *   2. sell every building (keeping one Grandma while any wrinkler is still alive: selling the last
+   *      Grandma makes the game call CollectWrinklers(), which would pop a protected shiny wrinkler);
+   *   3. open the Chocolate egg: +5% of the bank, which now includes the wrinkler and sale proceeds.
+   * Returns { ok, why }. On any failed check the caller aborts the ascension; nothing irreversible
+   * (selling, the egg, ascending) happens after a failed wrinkler check.
+   */
   function prepare() {
     var cfg = CCA.cfg();
-    if (cfg.wrinklers.popBeforeAscend) CCA.wrinklers.popAll('ascending soon', cfg.wrinklers.allowShiny);
+    var report = { wrinklers: 0, sold: 0, egg: 0 };
+    if (cfg.wrinklers.popBeforeAscend) {
+      var r = CCA.wrinklers.popAll('ascending soon', cfg.wrinklers.allowShiny);
+      if (!r.ok) return { ok: false, why: 'wrinkler payout could not be verified (expected ' + U.fmt(r.expected) + ', got ' + U.fmt(r.gained) + ')' };
+      report.wrinklers = r.gained;
+    }
     if (cfg.ascension.sellAndEgg) {
       var egg = Game.Upgrades['Chocolate egg'];
       if (egg && egg.unlocked && !egg.bought) {
-        U.buyModeGuard(function () { for (var i in Game.Objects) { var me = Game.Objects[i]; if (me.amount > 0) me.sell(-1); } });
-        // sell() credits cookies directly; buy the egg for +5% of the bank (counts toward prestige)
-        var before = Game.cookiesEarned;
+        var c0 = Game.cookies;
+        var keepGrandma = CCA.wrinklers.list().length > 0;
+        U.buyModeGuard(function () {
+          for (var i in Game.Objects) {
+            var me = Game.Objects[i], n = me.amount - (keepGrandma && i === 'Grandma' ? 1 : 0);
+            if (n > 0) me.sell(n);
+          }
+        });
+        if (keepGrandma && CCA.wrinklers.list().length === 0) return { ok: false, why: 'a wrinkler was popped while selling' };
+        report.sold = Game.cookies - c0;
+        var bank = Game.cookies, price = egg.getPrice(), e0 = Game.cookiesEarned;
+        if (price > bank) return { ok: false, why: 'Chocolate egg costs more than the bank after selling' };
         egg.buy();
-        CCA.log('ascension', 'Sold all buildings and opened the Chocolate egg (+' + U.fmt(Game.cookiesEarned - before) + ' cookies).');
+        report.egg = Game.cookiesEarned - e0;
+        // The egg pays 5% of the bank at the moment it opens; the bank already contains the wrinkler cookies.
+        if (!egg.bought || report.egg < (bank - price) * 0.05 * (1 - 1e-9))
+          return { ok: false, why: 'Chocolate egg payout could not be verified (got ' + U.fmt(report.egg) + ' from a ' + U.fmt(bank) + ' bank)' };
       }
     }
+    CCA.log('ascension', 'Prepared: wrinklers +' + U.fmt(report.wrinklers) + ', buildings sold +' + U.fmt(report.sold) +
+      ', Chocolate egg +' + U.fmt(report.egg) + ' (5% of a bank that already included the wrinkler and sale cookies).');
+    return { ok: true, report: report };
   }
 
   function permanentSlots() {
@@ -1382,6 +1825,7 @@ CCA.ascension = (function () {
     nextMilestone: nextMilestone,
     decide: decide,
     backup: backup,
+    prepare: prepare,
     busy: function () { return phase !== 'idle'; },
     phase: function () { return phase; },
     tick: function () {
@@ -1404,13 +1848,18 @@ CCA.ascension = (function () {
       }
       if (phase === 'reincarnating' && !Game.OnAscend && !Game.ReincarnateTimer) { phase = 'idle'; CCA.purchase.invalidate(); return; }
       if (phase === 'ascending' && !Game.OnAscend && !Game.AscendTimer && Date.now() - phaseAt > 15000) { phase = 'idle'; return; }
-      if (U.gameBusy() || !cfg.ascension.auto || phase !== 'idle') return;
+      if (U.gameBusy() || !cfg.ascension.auto || phase !== 'idle' || Date.now() < holdUntil) return;
       var why = decide();
       if (!why) return;
       phase = 'preparing'; phaseAt = Date.now();
       CCA.log('ascension', 'Ascending: ' + why + '.');
-      if (!backup('ascension')) { phase = 'idle'; return; }
-      prepare();
+      if (!backup('ascension')) { phase = 'idle'; holdUntil = Date.now() + 10 * 60000; CCA.log('ascension', 'Ascension aborted: the save backup failed (localStorage full?). Retrying in 10 min.', 'error'); return; }
+      var prep = prepare();
+      if (!prep.ok) {
+        phase = 'idle'; holdUntil = Date.now() + 10 * 60000;
+        CCA.log('ascension', 'Ascension aborted: ' + prep.why + '. Not ascending; will re-check in 10 min.', 'error');
+        return;
+      }
       phase = 'ascending'; phaseAt = Date.now();
       Game.Ascend(1);
     }
@@ -1549,6 +1998,7 @@ CCA.garden = (function () {
     ['queenbeetLump', 'queenbeet', 'queenbeet', 8, 0]
   ];
   var layoutCache = { key: '', layout: null, score: 0 };
+  var freshCache = { key: '', layout: null, score: 0 }; // layouts that ignore existing parents (see choosePlan)
   var current = { kind: 'none', label: '' };
   var lastSoilLog = 0;
 
@@ -1585,11 +2035,63 @@ CCA.garden = (function () {
 
   function blank() { var g = []; for (var y = 0; y < 6; y++) g.push(['_', '_', '_', '_', '_', '_']); return g; }
 
-  function bestLayout(M, r) {
-    var key = r[0] + '|' + M.parent.level;
-    if (layoutCache.key === key) return layoutCache;
-    var cs = cells(M), best = null, bestScore = -1;
-    function consider(g) { var s = score(M, g, r); if (s > bestScore) { bestScore = s; best = g; } }
+  /**
+   * The layout as it would really be once planted: plants already in the ground that we keep (parents of
+   * this recipe, and plants whose seed isn't unlocked yet) override the target role of their tile.
+   * This is how replanning works *around* existing plants instead of uprooting them.
+   */
+  function effective(M, g, r) {
+    var e = g.map(function (row) { return row.slice(); });
+    for (var y = 0; y < 6; y++) for (var x = 0; x < 6; x++) {
+      if (!M.isTileUnlocked(x, y)) continue;
+      var t = M.plot[y][x];
+      if (t[0] <= 0) continue;
+      var p = M.plantsById[t[0] - 1];
+      if (p.key === r[1]) e[y][x] = 'A';
+      else if (p.key === r[2]) e[y][x] = r[1] === r[2] ? 'A' : 'B';
+      else if (!p.unlocked) e[y][x] = 'X';
+    }
+    return e;
+  }
+  function keptSignature(M, r) {
+    var s = '';
+    for (var y = 0; y < 6; y++) for (var x = 0; x < 6; x++) {
+      var t = M.plot[y][x], p = t[0] > 0 ? M.plantsById[t[0] - 1] : null;
+      s += !p ? '.' : p.key === r[1] ? 'a' : p.key === r[2] ? 'b' : !p.unlocked ? 'x' : '.';
+    }
+    return s;
+  }
+
+  // fresh: plan as if the existing parent plants were not there (used when they block every layout).
+  function bestLayout(M, r, fresh) {
+    var cache = fresh ? freshCache : layoutCache;
+    var key = r[0] + '|' + M.parent.level + '|' + (fresh ? 'fresh|' : '') + keptSignature(M, r);
+    if (cache.key === key) return cache;
+    var prev = (!fresh && cache.recipe === r[0] && cache.level === M.parent.level) ? cache.layout : null;
+    var cs = cells(M), best = null, bestScore = -1, bestRemoved = Infinity;
+    // fresh: existing parents still count, except on tiles this layout clears ('_'). Among layouts with at least
+    // one mutation tile, pick the one that removes the fewest parents; once they age out, the normal planner
+    // (with hysteresis) moves to the best layout.
+    function eff(g) {
+      var e = effective(M, g, r);
+      if (fresh) for (var y = 0; y < 6; y++) for (var x = 0; x < 6; x++) if (g[y][x] === '_') e[y][x] = '_';
+      return e;
+    }
+    function removed(g) {
+      var n = 0;
+      for (var y = 0; y < 6; y++) for (var x = 0; x < 6; x++) {
+        var t = M.plot[y][x];
+        if (g[y][x] === '_' && t[0] > 0) { var k = M.plantsById[t[0] - 1].key; if (k === r[1] || k === r[2]) n++; }
+      }
+      return n;
+    }
+    function consider(g) {
+      var s = score(M, eff(g), r);
+      if (!fresh) { if (s > bestScore) { bestScore = s; best = g; } return; }
+      if (s < 100) return;
+      var rm = removed(g);
+      if (rm < bestRemoved || (rm === bestRemoved && s > bestScore)) { bestRemoved = rm; bestScore = s; best = g; }
+    }
     var same = r[1] === r[2];
     if (r[0] === 'queenbeetLump') {
       // 3×3 rings of queenbeet around an empty centre
@@ -1625,8 +2127,12 @@ CCA.garden = (function () {
         }
       }
     }
-    layoutCache = { key: key, layout: best, score: bestScore };
-    return layoutCache;
+    // Hysteresis: keep the current target layout unless another one gives at least one more mutation tile,
+    // so planting our own parents never makes the target jump around.
+    if (prev) { var ps = score(M, eff(prev), r); if (ps + 100 > bestScore) { best = prev; bestScore = ps; } }
+    cache = { key: key, layout: best, score: bestScore, recipe: r[0], level: M.parent.level };
+    if (fresh) freshCache = cache; else layoutCache = cache;
+    return cache;
   }
 
   function unlocked(M, key) { return M.plants[key] && M.plants[key].unlocked; }
@@ -1638,8 +2144,13 @@ CCA.garden = (function () {
         var r = RECIPES[i];
         if (!M.plants[r[0]] || unlocked(M, r[0])) continue;
         if (!unlocked(M, r[1]) || !unlocked(M, r[2])) continue;
+        var label = 'breeding ' + M.plants[r[0]].name + ' from ' + M.plants[r[1]].name + (r[1] !== r[2] ? ' + ' + M.plants[r[2]].name : ' ×' + r[3]);
         var L = bestLayout(M, r);
-        if (L.score >= 100) return { kind: 'mutate', r: r, layout: L.layout, label: 'breeding ' + M.plants[r[0]].name + ' from ' + M.plants[r[1]].name + (r[1] !== r[2] ? ' + ' + M.plants[r[2]].name : ' ×' + r[3]) };
+        if (L.score >= 100) return { kind: 'mutate', r: r, layout: L.layout, label: label };
+        // Existing parents fill every tile a mutation could use (e.g. a small plot planted full). Plan on the
+        // empty plot instead and clear only the parents standing on its mutation tiles; the rest stay.
+        var F = bestLayout(M, r, true);
+        if (F.score >= 100) return { kind: 'mutate', r: r, layout: F.layout, label: label, clearParents: true };
       }
       if (!unlocked(M, 'meddleweed') || !unlocked(M, 'brownMold') || !unlocked(M, 'crumbspore'))
         return { kind: 'weeds', label: 'growing Meddleweed for its seed and spores (Brown mold / Crumbspore)' };
@@ -1687,7 +2198,29 @@ CCA.garden = (function () {
     current: function () { return current; },
     status: function () {
       var M = G(); if (!M) return null;
-      return { plan: current.label, unlocked: M.plantsUnlockedN + '/' + M.plantsN, soil: M.soilsById[M.soil].name, size: cells(M).length };
+      var ready = M.plantsUnlockedN >= M.plantsN;
+      return { plan: current.label + (ready && CCA.cfg().garden.sacrifice ? ' · all seeds unlocked: sacrifice available in Settings' : ''),
+        unlocked: M.plantsUnlockedN + '/' + M.plantsN, soil: M.soilsById[M.soil].name, size: cells(M).length, sacrificeReady: ready };
+    },
+
+    /**
+     * Garden sacrifice (the game's own M.convert): destroys all crops, re-locks every seed except Baker's wheat,
+     * gives 10 sugar lumps. Only from the Settings button, only with garden.sacrifice on, only when every seed is
+     * unlocked, only after an explicit confirmation and a successful save backup. Never called automatically.
+     */
+    sacrifice: function () {
+      var M = G();
+      if (!M) { alert('Cookie Autopilot: the Garden is not unlocked.'); return false; }
+      if (!CCA.cfg().garden.sacrifice) { alert('Cookie Autopilot: turn on "Offer garden sacrifice" in Settings first.'); return false; }
+      if (M.plantsUnlockedN < M.plantsN) { alert('Cookie Autopilot: sacrificing is only possible once all ' + M.plantsN + ' seeds are unlocked (you have ' + M.plantsUnlockedN + ').'); return false; }
+      if (!window.confirm('Sacrifice the garden?\n\nThis destroys every plant and RESETS YOUR SEED COLLECTION: every seed except Baker\'s wheat is locked again and must be bred again. In return you get 10 sugar lumps.\n\nYour save is backed up first.')) return false;
+      if (!CCA.save.backup('sacrifice', 'before garden sacrifice')) { alert('Cookie Autopilot: the backup failed, so the garden was NOT sacrificed.'); return false; }
+      var lumps = Game.lumps;
+      M.convert();
+      layoutCache.key = freshCache.key = '';
+      var ok = Game.lumps >= lumps + 10 && M.plantsUnlockedN === 1;
+      CCA.log('garden', ok ? 'Garden sacrificed at your request: +10 sugar lumps, seeds reset to Baker\'s wheat. Backup in the Backups tab.' : 'Garden sacrifice did not complete as expected.', ok ? 'info' : 'error');
+      return ok;
     },
     tick: function () {
       var M = G();
@@ -1724,7 +2257,7 @@ CCA.garden = (function () {
         var age = t[1];
         // Any plant whose seed we don't have: let it mature, then harvest to unlock it.
         if (p && !p.unlocked) {
-          if (age >= p.mature) { harvest(M, x, y); CCA.log('garden', 'Unlocked seed: ' + p.name + '!'); layoutCache.key = ''; }
+          if (age >= p.mature) { harvest(M, x, y); CCA.log('garden', 'Unlocked seed: ' + p.name + '!'); layoutCache.key = freshCache.key = ''; }
           continue;
         }
         if (plan.kind === 'weeds') {
@@ -1742,9 +2275,12 @@ CCA.garden = (function () {
         }
         // mutate
         var role = plan.layout[y][x];
-        if (role === '_') { if (p) harvest(M, x, y, 'keeping mutation tile clear'); continue; }
+        // Parents of the current recipe are never uprooted for layout reasons, wherever they stand:
+        // the layout was chosen around them (effective()), and they still count as neighbours.
+        var isParent = p && (p.key === plan.r[1] || p.key === plan.r[2]);
+        if (role === '_') { if (p && (!isParent || plan.clearParents)) harvest(M, x, y, isParent ? 'parents fill the plot; freeing a mutation tile' : 'keeping mutation tile clear'); continue; }
         var key = role === 'A' ? plan.r[1] : plan.r[2];
-        if (p && p.key !== key) { harvest(M, x, y, 'wrong plant for the layout'); continue; }
+        if (p && p.key !== key) { if (!isParent) harvest(M, x, y, 'wrong plant for the layout'); continue; }
         if (!p) {
           if (key === fastKey && delay > 0 && !(slowMin !== Infinity && slowMin >= delay)) continue; // wait so both mature together
           plant(M, x, y, key, plan.label);
@@ -1865,9 +2401,11 @@ CCA.dragon = (function () {
     var L = Game.dragonLevels.length;
     if (lvl < 5) return { cookies: 1000000 * Math.pow(2, lvl) };
     var tot = 0, n = 0;
-    if (lvl >= 5 && lvl < L - 3) { var b = Game.ObjectsById[lvl - 5]; return { rebuy: b.amount >= 100 ? U.sumPriceToRebuy(b, 100) : Infinity }; }
+    // Sacrificing the last Grandma pops every wrinkler (Game.CollectWrinklers), so keep one while a shiny is protected.
+    function need(o, k) { return k + (o.name === 'Grandma' && CCA.wrinklers.shinyProtected() ? 1 : 0); }
+    if (lvl >= 5 && lvl < L - 3) { var b = Game.ObjectsById[lvl - 5]; return { rebuy: b.amount >= need(b, 100) ? U.sumPriceToRebuy(b, 100) : Infinity }; }
     n = lvl === L - 3 ? 50 : 200;
-    for (var k in Game.Objects) { var o = Game.Objects[k]; if (o.amount < n) return { rebuy: Infinity }; tot += U.sumPriceToRebuy(o, n); }
+    for (var k in Game.Objects) { var o = Game.Objects[k]; if (o.amount < need(o, n)) return { rebuy: Infinity }; tot += U.sumPriceToRebuy(o, n); }
     return { rebuy: tot };
   }
 
@@ -1918,6 +2456,7 @@ CCA.dragon = (function () {
     if (cur === id) return;
     var highest = 0;
     for (var k in Game.Objects) if (Game.Objects[k].amount > 0) highest = Game.Objects[k];
+    if (highest && highest.name === 'Grandma' && highest.amount === 1 && CCA.wrinklers.shinyProtected()) return;
     if (slot === 0) Game.dragonAura = id; else Game.dragonAura2 = id;
     if (highest) highest.sacrifice(1);
     Game.recalculateGains = 1;
@@ -2041,7 +2580,7 @@ CCA.seasons = (function () {
 /* ui/panel.js — compact control panel. Built once; refreshed at 2 Hz by writing textContent only. */
 CCA.ui = (function () {
   var U = CCA.util;
-  var root, fields = {}, logBox, logSeen = -1, built = false;
+  var root, fields = {}, logBox, backupBox, logSeen = -1, built = false;
 
   var CSS = '' +
     '#cca{position:fixed;z-index:100000000;top:40px;right:8px;width:330px;max-height:80vh;display:flex;flex-direction:column;font:11px/1.35 Tahoma,Arial,sans-serif;color:#eee;background:rgba(12,10,8,.93);border:1px solid #7a5a2c;border-radius:6px;box-shadow:0 2px 12px #000}' +
@@ -2141,6 +2680,10 @@ CCA.ui = (function () {
     settingRow(box, 'Garden plan', 'garden.mode', 'sel', ['auto', 'unlock', 'produce']);
     settingRow(box, 'Production plant', 'garden.production', 'sel', ['auto', 'goldenClover', 'clover', 'bakerWheat', 'bakeberry', 'queenbeet', 'whiskerbloom', 'nursetulip']);
     settingRow(box, 'Garden spend (fraction of bank)', 'garden.spendFraction', 'num');
+    settingRow(box, 'Offer garden sacrifice (resets seeds!)', 'garden.sacrifice', 'bool');
+    var sac = el('button', { style: 'margin:2px 0 6px', onclick: function () { CCA.garden.sacrifice(); } }, 'Sacrifice garden…');
+    box.appendChild(sac);
+    box.appendChild(el('div', { style: 'color:#999;margin-bottom:4px' }, 'Sacrificing destroys all crops and re-locks every seed except Baker\'s wheat, for 10 sugar lumps. Only possible once all seeds are unlocked and the option above is on. Never done automatically; a backup is made first.'));
     settingRow(box, 'Market: buy below × resting', 'market.buyBelow', 'num');
     settingRow(box, 'Market: sell above × resting', 'market.sellAbove', 'num');
     settingRow(box, 'Market spend fraction', 'market.spendFraction', 'num');
@@ -2154,19 +2697,53 @@ CCA.ui = (function () {
     settingRow(box, 'Level Santa', 'seasons.santa', 'bool');
     sec('Safety');
     var b1 = el('button', { onclick: function () { CCA.save.download(); } }, 'Export save to file');
-    var b2 = el('button', { onclick: function () { CCA.save.backup('manual'); } }, 'Backup to localStorage');
+    var b2 = el('button', { onclick: function () { CCA.save.backup('manual', 'from the Settings tab'); } }, 'Backup now');
     var b3 = el('button', { onclick: function () { if (confirm('Reset all Cookie Autopilot settings to defaults? (Your game save is not touched.)')) { CCA.config.reset(); buildSettings(box); } } }, 'Reset bot settings');
     [b1, b2, b3].forEach(function (b) { b.style.margin = '2px'; box.appendChild(b); });
+    box.appendChild(el('div', { style: 'color:#999;margin-top:4px' }, 'Backup history and restore: see the Backups tab.'));
     box.appendChild(el('div', { style: 'color:#999;margin-top:4px' }, 'Settings live in localStorage["' + CCA.SETTINGS_KEY + '"], separate from the game save.'));
+  }
+
+  function fmtBytes(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
+  function buildBackups() {
+    if (!backupBox) return;
+    backupBox.innerHTML = '';
+    var top = el('div', { style: 'margin-bottom:4px' });
+    top.appendChild(el('button', { onclick: function () { CCA.save.backup('manual', 'from the Backups tab'); buildBackups(); } }, 'Backup now'));
+    top.appendChild(el('button', { style: 'margin-left:4px', onclick: function () { CCA.save.download(); } }, 'Export current save'));
+    backupBox.appendChild(top);
+    backupBox.appendChild(el('div', { style: 'color:#999;margin:2px 0 6px' },
+      'Each backup is kept under its own key and never overwritten. Restore asks for confirmation, checks the backup, backs up your current game first, then loads it with the game\'s own import. Nothing is restored or deleted automatically.'));
+    var items = CCA.save.list();
+    if (!items.length) { backupBox.appendChild(el('div', null, 'No backups yet.')); return; }
+    var total = 0;
+    items.forEach(function (e) {
+      total += e.len || 0;
+      var row = el('div', { style: 'border-bottom:1px solid #2a2a2a;padding:3px 0' });
+      var title = new Date(e.t).toLocaleString() + ' — ' + (CCA.save.KINDS[e.kind] || e.kind);
+      row.appendChild(el('div', { style: 'color:#ffd27a' }));
+      row.lastChild.textContent = title;
+      var info = el('div', { style: 'color:#aaa' });
+      info.textContent = (e.note ? e.note + ' · ' : '') + 'game v' + (e.gv || '?') + ' · ' + fmtBytes(e.len || 0) + (e.prestige !== undefined ? ' · prestige ' + U.fmt(e.prestige) : '');
+      row.appendChild(info);
+      var btns = el('div');
+      btns.appendChild(el('button', { onclick: function () { if (CCA.save.restore(e.key)) buildBackups(); } }, 'Restore…'));
+      btns.appendChild(el('button', { style: 'margin-left:4px', onclick: function () { CCA.save.download(e.key); } }, 'Download'));
+      btns.appendChild(el('button', { 'class': 'stop', style: 'margin-left:4px', onclick: function () { if (CCA.save.remove(e.key)) buildBackups(); } }, 'Delete…'));
+      row.appendChild(btns);
+      backupBox.appendChild(row);
+    });
+    backupBox.appendChild(el('div', { style: 'color:#999;margin-top:4px' }, items.length + ' backups, ' + fmtBytes(total) + ' of browser storage.'));
   }
 
   function selectTab(t) {
     CCA.config.set('ui.tab', t);
-    ['status', 'settings', 'log'].forEach(function (k) {
+    ['status', 'settings', 'backups', 'log'].forEach(function (k) {
       root.querySelector('.tab-' + k).className = 'tab-' + k + (k === t ? ' sel' : '');
       root.querySelector('.pane-' + k).style.display = k === t ? '' : 'none';
     });
     if (t === 'log') logSeen = -1;
+    if (t === 'backups') buildBackups();
   }
 
   function build() {
@@ -2189,7 +2766,7 @@ CCA.ui = (function () {
     root.appendChild(hd);
 
     var tabs = el('div', { 'class': 'tabs' });
-    ['status', 'settings', 'log'].forEach(function (t) { tabs.appendChild(el('div', { 'class': 'tab-' + t, onclick: function () { selectTab(t); } }, t[0].toUpperCase() + t.slice(1))); });
+    ['status', 'settings', 'backups', 'log'].forEach(function (t) { tabs.appendChild(el('div', { 'class': 'tab-' + t, onclick: function () { selectTab(t); } }, t[0].toUpperCase() + t.slice(1))); });
     root.appendChild(tabs);
     var bd = el('div', { 'class': 'bd' });
     var st = el('div', { 'class': 'pane-status' }), tbl = el('table');
@@ -2197,7 +2774,8 @@ CCA.ui = (function () {
     st.appendChild(tbl);
     var se = el('div', { 'class': 'pane-settings' }); buildSettings(se);
     logBox = el('div', { 'class': 'pane-log log' });
-    bd.appendChild(st); bd.appendChild(se); bd.appendChild(logBox);
+    backupBox = el('div', { 'class': 'pane-backups' });
+    bd.appendChild(st); bd.appendChild(se); bd.appendChild(backupBox); bd.appendChild(logBox);
     root.appendChild(bd);
     document.body.appendChild(root);
     selectTab(cfg.ui.tab || 'status');
@@ -2211,6 +2789,8 @@ CCA.ui = (function () {
     root.addEventListener('keydown', function (e) { e.stopPropagation(); });
   }
 
+  var backupSeen = '';
+  function backupsVersion() { return localStorage.getItem('CookieAutopilot.backups.v1') || ''; }
   function set(k, v) { if (fields[k] && fields[k].textContent !== v) fields[k].textContent = v; }
 
   function refresh() {
@@ -2252,6 +2832,8 @@ CCA.ui = (function () {
       var ms = CCA.ascension.nextMilestone();
       set('ascend', (cfg.modules.ascension && cfg.ascension.auto ? 'AUTO' : 'manual') + ' · phase ' + CCA.ascension.phase() + (ms ? ' · next milestone ' + U.fmt(ms.cost) + ' chips' : ''));
       set('errors', core.errors || 'none');
+    } else if (cfg.ui.tab === 'backups' && backupSeen !== backupsVersion()) {
+      backupSeen = backupsVersion(); buildBackups();
     } else if (cfg.ui.tab === 'log' && logSeen !== CCA.logVersion) {
       logSeen = CCA.logVersion;
       var html = '';

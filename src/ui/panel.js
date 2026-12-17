@@ -1,7 +1,7 @@
 /* ui/panel.js — compact control panel. Built once; refreshed at 2 Hz by writing textContent only. */
 CCA.ui = (function () {
   var U = CCA.util;
-  var root, fields = {}, logBox, logSeen = -1, built = false;
+  var root, fields = {}, logBox, backupBox, logSeen = -1, built = false;
 
   var CSS = '' +
     '#cca{position:fixed;z-index:100000000;top:40px;right:8px;width:330px;max-height:80vh;display:flex;flex-direction:column;font:11px/1.35 Tahoma,Arial,sans-serif;color:#eee;background:rgba(12,10,8,.93);border:1px solid #7a5a2c;border-radius:6px;box-shadow:0 2px 12px #000}' +
@@ -101,6 +101,10 @@ CCA.ui = (function () {
     settingRow(box, 'Garden plan', 'garden.mode', 'sel', ['auto', 'unlock', 'produce']);
     settingRow(box, 'Production plant', 'garden.production', 'sel', ['auto', 'goldenClover', 'clover', 'bakerWheat', 'bakeberry', 'queenbeet', 'whiskerbloom', 'nursetulip']);
     settingRow(box, 'Garden spend (fraction of bank)', 'garden.spendFraction', 'num');
+    settingRow(box, 'Offer garden sacrifice (resets seeds!)', 'garden.sacrifice', 'bool');
+    var sac = el('button', { style: 'margin:2px 0 6px', onclick: function () { CCA.garden.sacrifice(); } }, 'Sacrifice garden…');
+    box.appendChild(sac);
+    box.appendChild(el('div', { style: 'color:#999;margin-bottom:4px' }, 'Sacrificing destroys all crops and re-locks every seed except Baker\'s wheat, for 10 sugar lumps. Only possible once all seeds are unlocked and the option above is on. Never done automatically; a backup is made first.'));
     settingRow(box, 'Market: buy below × resting', 'market.buyBelow', 'num');
     settingRow(box, 'Market: sell above × resting', 'market.sellAbove', 'num');
     settingRow(box, 'Market spend fraction', 'market.spendFraction', 'num');
@@ -114,19 +118,53 @@ CCA.ui = (function () {
     settingRow(box, 'Level Santa', 'seasons.santa', 'bool');
     sec('Safety');
     var b1 = el('button', { onclick: function () { CCA.save.download(); } }, 'Export save to file');
-    var b2 = el('button', { onclick: function () { CCA.save.backup('manual'); } }, 'Backup to localStorage');
+    var b2 = el('button', { onclick: function () { CCA.save.backup('manual', 'from the Settings tab'); } }, 'Backup now');
     var b3 = el('button', { onclick: function () { if (confirm('Reset all Cookie Autopilot settings to defaults? (Your game save is not touched.)')) { CCA.config.reset(); buildSettings(box); } } }, 'Reset bot settings');
     [b1, b2, b3].forEach(function (b) { b.style.margin = '2px'; box.appendChild(b); });
+    box.appendChild(el('div', { style: 'color:#999;margin-top:4px' }, 'Backup history and restore: see the Backups tab.'));
     box.appendChild(el('div', { style: 'color:#999;margin-top:4px' }, 'Settings live in localStorage["' + CCA.SETTINGS_KEY + '"], separate from the game save.'));
+  }
+
+  function fmtBytes(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
+  function buildBackups() {
+    if (!backupBox) return;
+    backupBox.innerHTML = '';
+    var top = el('div', { style: 'margin-bottom:4px' });
+    top.appendChild(el('button', { onclick: function () { CCA.save.backup('manual', 'from the Backups tab'); buildBackups(); } }, 'Backup now'));
+    top.appendChild(el('button', { style: 'margin-left:4px', onclick: function () { CCA.save.download(); } }, 'Export current save'));
+    backupBox.appendChild(top);
+    backupBox.appendChild(el('div', { style: 'color:#999;margin:2px 0 6px' },
+      'Each backup is kept under its own key and never overwritten. Restore asks for confirmation, checks the backup, backs up your current game first, then loads it with the game\'s own import. Nothing is restored or deleted automatically.'));
+    var items = CCA.save.list();
+    if (!items.length) { backupBox.appendChild(el('div', null, 'No backups yet.')); return; }
+    var total = 0;
+    items.forEach(function (e) {
+      total += e.len || 0;
+      var row = el('div', { style: 'border-bottom:1px solid #2a2a2a;padding:3px 0' });
+      var title = new Date(e.t).toLocaleString() + ' — ' + (CCA.save.KINDS[e.kind] || e.kind);
+      row.appendChild(el('div', { style: 'color:#ffd27a' }));
+      row.lastChild.textContent = title;
+      var info = el('div', { style: 'color:#aaa' });
+      info.textContent = (e.note ? e.note + ' · ' : '') + 'game v' + (e.gv || '?') + ' · ' + fmtBytes(e.len || 0) + (e.prestige !== undefined ? ' · prestige ' + U.fmt(e.prestige) : '');
+      row.appendChild(info);
+      var btns = el('div');
+      btns.appendChild(el('button', { onclick: function () { if (CCA.save.restore(e.key)) buildBackups(); } }, 'Restore…'));
+      btns.appendChild(el('button', { style: 'margin-left:4px', onclick: function () { CCA.save.download(e.key); } }, 'Download'));
+      btns.appendChild(el('button', { 'class': 'stop', style: 'margin-left:4px', onclick: function () { if (CCA.save.remove(e.key)) buildBackups(); } }, 'Delete…'));
+      row.appendChild(btns);
+      backupBox.appendChild(row);
+    });
+    backupBox.appendChild(el('div', { style: 'color:#999;margin-top:4px' }, items.length + ' backups, ' + fmtBytes(total) + ' of browser storage.'));
   }
 
   function selectTab(t) {
     CCA.config.set('ui.tab', t);
-    ['status', 'settings', 'log'].forEach(function (k) {
+    ['status', 'settings', 'backups', 'log'].forEach(function (k) {
       root.querySelector('.tab-' + k).className = 'tab-' + k + (k === t ? ' sel' : '');
       root.querySelector('.pane-' + k).style.display = k === t ? '' : 'none';
     });
     if (t === 'log') logSeen = -1;
+    if (t === 'backups') buildBackups();
   }
 
   function build() {
@@ -149,7 +187,7 @@ CCA.ui = (function () {
     root.appendChild(hd);
 
     var tabs = el('div', { 'class': 'tabs' });
-    ['status', 'settings', 'log'].forEach(function (t) { tabs.appendChild(el('div', { 'class': 'tab-' + t, onclick: function () { selectTab(t); } }, t[0].toUpperCase() + t.slice(1))); });
+    ['status', 'settings', 'backups', 'log'].forEach(function (t) { tabs.appendChild(el('div', { 'class': 'tab-' + t, onclick: function () { selectTab(t); } }, t[0].toUpperCase() + t.slice(1))); });
     root.appendChild(tabs);
     var bd = el('div', { 'class': 'bd' });
     var st = el('div', { 'class': 'pane-status' }), tbl = el('table');
@@ -157,7 +195,8 @@ CCA.ui = (function () {
     st.appendChild(tbl);
     var se = el('div', { 'class': 'pane-settings' }); buildSettings(se);
     logBox = el('div', { 'class': 'pane-log log' });
-    bd.appendChild(st); bd.appendChild(se); bd.appendChild(logBox);
+    backupBox = el('div', { 'class': 'pane-backups' });
+    bd.appendChild(st); bd.appendChild(se); bd.appendChild(backupBox); bd.appendChild(logBox);
     root.appendChild(bd);
     document.body.appendChild(root);
     selectTab(cfg.ui.tab || 'status');
@@ -171,6 +210,8 @@ CCA.ui = (function () {
     root.addEventListener('keydown', function (e) { e.stopPropagation(); });
   }
 
+  var backupSeen = '';
+  function backupsVersion() { return localStorage.getItem('CookieAutopilot.backups.v1') || ''; }
   function set(k, v) { if (fields[k] && fields[k].textContent !== v) fields[k].textContent = v; }
 
   function refresh() {
@@ -212,6 +253,8 @@ CCA.ui = (function () {
       var ms = CCA.ascension.nextMilestone();
       set('ascend', (cfg.modules.ascension && cfg.ascension.auto ? 'AUTO' : 'manual') + ' · phase ' + CCA.ascension.phase() + (ms ? ' · next milestone ' + U.fmt(ms.cost) + ' chips' : ''));
       set('errors', core.errors || 'none');
+    } else if (cfg.ui.tab === 'backups' && backupSeen !== backupsVersion()) {
+      backupSeen = backupsVersion(); buildBackups();
     } else if (cfg.ui.tab === 'log' && logSeen !== CCA.logVersion) {
       logSeen = CCA.logVersion;
       var html = '';

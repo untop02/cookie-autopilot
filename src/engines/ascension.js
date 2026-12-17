@@ -11,6 +11,7 @@ CCA.ascension = (function () {
   var U = CCA.util;
   var phase = 'idle'; // idle | preparing | ascending | heaven | reincarnating
   var phaseAt = 0;
+  var holdUntil = 0; // after an aborted attempt, wait before trying again
 
   var MILESTONES = [
     ['Legacy', 'Heavenly cookies', 'How to bake your dragon', 'Box of brand biscuits', 'Tin of british tea biscuits', 'Box of macarons', 'Heavenly luck', 'Permanent upgrade slot I', 'Heralds'],
@@ -95,28 +96,52 @@ CCA.ascension = (function () {
   }
 
   function backup(tag) {
-    try {
-      var str = Game.WriteSave(1);
-      var key = 'CookieAutopilot.backup.' + tag;
-      localStorage.setItem(key, JSON.stringify({ t: Date.now(), v: Game.version, save: str }));
-      CCA.log('ascension', 'Save backed up to localStorage["' + key + '"] before ' + tag + '.');
-      return true;
-    } catch (e) { CCA.log('ascension', 'Backup failed: ' + e.message, 'error'); return false; }
+    return !!CCA.save.backup('ascension', 'automatic, before ' + (tag || 'ascension'));
   }
 
+  /**
+   * Last steps before Game.Ascend, strictly in this order, each verified:
+   *   1. pop wrinklers (shiny only if allowed); their payout is processed synchronously by the game's own
+   *      death code and checked against the expected amount (see CCA.wrinklers.pop);
+   *   2. sell every building (keeping one Grandma while any wrinkler is still alive: selling the last
+   *      Grandma makes the game call CollectWrinklers(), which would pop a protected shiny wrinkler);
+   *   3. open the Chocolate egg: +5% of the bank, which now includes the wrinkler and sale proceeds.
+   * Returns { ok, why }. On any failed check the caller aborts the ascension; nothing irreversible
+   * (selling, the egg, ascending) happens after a failed wrinkler check.
+   */
   function prepare() {
     var cfg = CCA.cfg();
-    if (cfg.wrinklers.popBeforeAscend) CCA.wrinklers.popAll('ascending soon', cfg.wrinklers.allowShiny);
+    var report = { wrinklers: 0, sold: 0, egg: 0 };
+    if (cfg.wrinklers.popBeforeAscend) {
+      var r = CCA.wrinklers.popAll('ascending soon', cfg.wrinklers.allowShiny);
+      if (!r.ok) return { ok: false, why: 'wrinkler payout could not be verified (expected ' + U.fmt(r.expected) + ', got ' + U.fmt(r.gained) + ')' };
+      report.wrinklers = r.gained;
+    }
     if (cfg.ascension.sellAndEgg) {
       var egg = Game.Upgrades['Chocolate egg'];
       if (egg && egg.unlocked && !egg.bought) {
-        U.buyModeGuard(function () { for (var i in Game.Objects) { var me = Game.Objects[i]; if (me.amount > 0) me.sell(-1); } });
-        // sell() credits cookies directly; buy the egg for +5% of the bank (counts toward prestige)
-        var before = Game.cookiesEarned;
+        var c0 = Game.cookies;
+        var keepGrandma = CCA.wrinklers.list().length > 0;
+        U.buyModeGuard(function () {
+          for (var i in Game.Objects) {
+            var me = Game.Objects[i], n = me.amount - (keepGrandma && i === 'Grandma' ? 1 : 0);
+            if (n > 0) me.sell(n);
+          }
+        });
+        if (keepGrandma && CCA.wrinklers.list().length === 0) return { ok: false, why: 'a wrinkler was popped while selling' };
+        report.sold = Game.cookies - c0;
+        var bank = Game.cookies, price = egg.getPrice(), e0 = Game.cookiesEarned;
+        if (price > bank) return { ok: false, why: 'Chocolate egg costs more than the bank after selling' };
         egg.buy();
-        CCA.log('ascension', 'Sold all buildings and opened the Chocolate egg (+' + U.fmt(Game.cookiesEarned - before) + ' cookies).');
+        report.egg = Game.cookiesEarned - e0;
+        // The egg pays 5% of the bank at the moment it opens; the bank already contains the wrinkler cookies.
+        if (!egg.bought || report.egg < (bank - price) * 0.05 * (1 - 1e-9))
+          return { ok: false, why: 'Chocolate egg payout could not be verified (got ' + U.fmt(report.egg) + ' from a ' + U.fmt(bank) + ' bank)' };
       }
     }
+    CCA.log('ascension', 'Prepared: wrinklers +' + U.fmt(report.wrinklers) + ', buildings sold +' + U.fmt(report.sold) +
+      ', Chocolate egg +' + U.fmt(report.egg) + ' (5% of a bank that already included the wrinkler and sale cookies).');
+    return { ok: true, report: report };
   }
 
   function permanentSlots() {
@@ -171,6 +196,7 @@ CCA.ascension = (function () {
     nextMilestone: nextMilestone,
     decide: decide,
     backup: backup,
+    prepare: prepare,
     busy: function () { return phase !== 'idle'; },
     phase: function () { return phase; },
     tick: function () {
@@ -193,13 +219,18 @@ CCA.ascension = (function () {
       }
       if (phase === 'reincarnating' && !Game.OnAscend && !Game.ReincarnateTimer) { phase = 'idle'; CCA.purchase.invalidate(); return; }
       if (phase === 'ascending' && !Game.OnAscend && !Game.AscendTimer && Date.now() - phaseAt > 15000) { phase = 'idle'; return; }
-      if (U.gameBusy() || !cfg.ascension.auto || phase !== 'idle') return;
+      if (U.gameBusy() || !cfg.ascension.auto || phase !== 'idle' || Date.now() < holdUntil) return;
       var why = decide();
       if (!why) return;
       phase = 'preparing'; phaseAt = Date.now();
       CCA.log('ascension', 'Ascending: ' + why + '.');
-      if (!backup('ascension')) { phase = 'idle'; return; }
-      prepare();
+      if (!backup('ascension')) { phase = 'idle'; holdUntil = Date.now() + 10 * 60000; CCA.log('ascension', 'Ascension aborted: the save backup failed (localStorage full?). Retrying in 10 min.', 'error'); return; }
+      var prep = prepare();
+      if (!prep.ok) {
+        phase = 'idle'; holdUntil = Date.now() + 10 * 60000;
+        CCA.log('ascension', 'Ascension aborted: ' + prep.why + '. Not ascending; will re-check in 10 min.', 'error');
+        return;
+      }
       phase = 'ascending'; phaseAt = Date.now();
       Game.Ascend(1);
     }

@@ -10,10 +10,10 @@ Every module is one file under `src/` that exposes a `tick()`.
 | File | Role |
 |---|---|
 | `core/util.js` | Shared helpers, e.g. buff multipliers, `buyModeGuard` (makes sure a buy never sells when the store is in sell mode), and `quietLumps` (suppresses the "spend a lump?" prompt for one call). |
-| `core/config.js` | Defaults, deep-merge with stored settings, `get` / `set` / `reset`. |
+| `core/config.js` | Defaults, deep-merge with stored settings, `get` / `set` / `reset`. `autoStart` defaults to `false`, so a fresh install loads stopped. `garden.sacrifice` defaults to `false`. |
 | `core/log.js` | 300-entry ring buffer shown in the Log tab. |
 | `core/sim.js` | **What-if simulator.** It does the following: 1. Stubs `Game.Win` and clears buffs. 2. Applies a hypothetical change (n more buildings, including the tiered achievements they would unlock, or an upgrade bought). 3. Runs the game's own `Game.CalculateGains()`. 4. Restores everything. Every gain estimate in the bot comes from the game's formulas this way, not from a re-implementation. |
-| `core/save.js` | Save export (download as `.txt`) and backups to `localStorage`. Uses `Game.WriteSave(1)`, which only *returns* the string. |
+| `core/save.js` | Save export (download as `.txt`) and a backup history in `localStorage`. Uses `Game.WriteSave(1)`, which only *returns* the string. Each backup has its own timestamped key (`CookieAutopilot.backup.<kind>.<ISO>`, plus a `~n` suffix for same-millisecond backups) and is never overwritten. The index is `CookieAutopilot.backups.v1`. `validate()` checks that the backup decodes as a v2 save. `restore(key)` asks for confirmation, validates, writes a *pre-restore* backup, stops the bot, imports with `Game.ImportSaveCode`, and rolls back if the import fails. `remove(key)` asks first. Nothing is restored or deleted automatically. |
 | `core/scheduler.js` | Start / pause / stop, per-engine periods, error isolation, UI refresh. |
 | `core/boot.js` | Waits for `Game.ready`, checks the API, registers the mod hooks, builds the panel. |
 
@@ -37,9 +37,43 @@ Every module is one file under `src/` that exposes a `tick()`.
 
 **Purchases** (`engines/purchase.js`, 300 ms)
 - For every building at 1, 10, 100 and max-affordable, and for every store upgrade, the simulator measures the gain:
-  - Δ(CpS after wrinkler drain) + click rate × Δ(cookies per click);
-  - plus a *strategic value* for upgrades with no direct CpS effect, such as golden-cookie frequency and wrinkler upgrades. That value is weighted by mode.
+  - the change in **realised income**, measured with the candidate applied: CpS × the *wrinkler factor* + click rate × cookies per click + *golden-cookie* and *reindeer* income (models below);
+  - plus, for Bingo center and each research upgrade, the *research option value* of what it unlocks;
+  - plus a *strategic value* for the few upgrades no model covers (A crumbly egg, price discounts, drop rates).
+- **Coverage audit:** every non-heavenly upgrade in the game was run through the simulator. 640 of 678 change CpS or clicks directly. Each of the other 38 is either handled explicitly (a model above, a strategic value, a module) or documented as worthless to the bot: Weighted sleighs (the bot pops reindeer at once), and Fern tea and Fortune #102 (offline production only). The `audit` regression test fails if a new upgrade appears that the bot can't value.
+- **Wrinkler factor:** with n wrinklers attached, the bank gets CpS × (1 − c), where c = min(1, n/20) (× wrinklerEat, × Dragon Guts). Each wrinkler also stores c × CpS and pays it back × its pop multiplier. Realised production is CpS × (1 − c + popMult × n × c), about 6× with 10 wrinklers, and the bot collects it when it pops them for purchases or before ascending.
+  - New wrinklers spawn only while the elder wrath is > 0: each empty slot has chance 0.00001 × wrath per frame (× Unholy bait, Skruuia, wrinklerSpawn effects). The factor is averaged over 4 hours as the slots fill.
+  - The wrath used is the one the grandma policy leads to: under *embrace*, One mind / Communal brainsweep / Elder Pact raise it, so One mind is valued with the wrinklers it brings. Under *pledge* or *covenant* they add none.
+  - Checked against the game: with 10 wrinklers attached, realised income was 255.5 M/s against 255.7 M/s predicted.
+- **Research chain:** Bingo center starts the research chain, and each research upgrade starts the next (30 min each, 3 min with Persistent memory).
+  - A chain upgrade is also credited, for each later item j, with max(0, gain_j × (8 h − t_j) − price_j) / 8 h, where t_j is that item's research delay. gain_j is measured with every earlier item bought.
+  - The setting *Buy research* (default on) controls this.
+  - **One mind** asks for confirmation in a game prompt. The bot buys it with the game's bypass, logging that the grandma policy and the *Buy research* setting are the confirmation. Without the bypass, `buy()` only reopens the prompt on every tick.
+- **Reindeer** (Christmas only, when reindeer are popped): each pays max(25, 60 s of CpS), ×2 with Ho ho ho-flavored frosting, on a 3–6 min timer that Reindeer baking grounds halves.
+- **Shimmering veil:** +50% CpS, but it breaks when the big cookie, a golden cookie or a reindeer is clicked.
+  - In idle mode (without idle clicking), turning it on is a purchase candidate, valued by the simulator against the golden-cookie and reindeer income it gives up.
+  - While it is on, the bot pops no golden cookies or reindeer and doesn't click.
+  - In other modes clicking would break it, so the bot doesn't buy it.
+- **Golden switch:** while it is on, no golden cookies spawn, so golden-cookie income is zero.
+- **Milk:** besides the per-building "own N" achievements, the simulator credits the achievements for total buildings, upgrades owned and the lowest building count (Builder …, Enhancer …, Centennial …), which add milk for kitten upgrades.
+- **Golden cookie model** (`gcIncome`): expected golden-cookie income in cookies/s, from the game's own rules.
+  - *Interval:* the game's spawn timer (`shimmerTypes.golden.getMinTime/getMaxTime`, so every frequency upgrade, aura and god is included) and its per-frame spawn chance ((t − min)/(max − min))^5. That works out to 7.44 min with no upgrades, 3.87 min with Lucky day and 2.02 min with Serendipity too, matching a Monte Carlo of the game's loop.
+  - *Outcomes:* the game's outcome list, each equally likely: Frenzy, Lucky, Click frenzy, building special, chain/storm and the dragon-aura outcomes. When the Grandmapocalypse is on, wrath cookies at the game's odds (clot, ruin, blood frenzy …).
+  - *Values:*
+    - Frenzy: 6 × CpS × 77 s;
+    - Lucky: min(15% of bank, 900 s of CpS), with the bank at least the reserve;
+    - Click frenzy: 776 × click income × 13 s;
+    - building special: (amount/10) × CpS × 30 s;
+    - durations × the game's effect-duration multiplier (Get lucky …), payouts × its gain multiplier (Dragon fang …).
+
+    Chain and storm count as one Lucky each, and stacked buffs (Frenzy × Click frenzy) are not counted, so the model is on the low side.
+  - The result is scaled by the mode's golden-cookie weight: active 1, hybrid 0.7, idle 0.2 (0 with Asceticism).
+  - Buff payouts (Frenzy and the others) use realised production, so they include what wrinklers store. Lucky and Ruin use the game's own CpS cap.
 - Ranking is by **payback = time to afford + price / gain**. Each choice is logged with the runner-up and 1 min / 10 min / 1 h / 24 h net-gain horizons.
+- **Prices are what the game will actually charge:**
+  - Live state: every price goes through `Game.modifyBuildingPrice` / `getPrice()` at evaluation time, so Everything must go, Crafty pixies, Nasty goblins and Haggler's luck/misery are included.
+  - Building prices are summed per unit with `ceil` on each unit, exactly as `Building.buy(n)` charges. The game's own `getSumPrice(n)` rounds once for the whole batch, so it under-reports bulk buys by up to n cookies.
+  - Gains still come from the simulator with temporary buffs cleared (unbuffed production), and the simulator restores every buff afterwards.
 - Between full evaluations a greedy pass buys single buildings at their live prices. It stops where an upgrade would pay back sooner.
 - **Bank reserve** (`auto`):
   - none until *Lucky day*;
@@ -63,13 +97,26 @@ Every module is one file under `src/` that exposes a `tick()`.
   - Halloween or Easter drops are still missing;
   - before an ascension.
 - Shiny wrinklers are excluded unless `wrinklers.allowShiny` is on.
+  - While a protected shiny lives, the pledge and covenant policies don't buy Elder Pledge or Covenant: both call `Game.CollectWrinklers()`, which pops every wrinkler.
+  - The dragon never sacrifices the last Grandma, either for training or for an aura swap.
+- **Synchronous payout (`pop`):** the game pays a wrinkler only inside `Game.UpdateWrinklers()`, at its death check. `pop()` sets the target wrinklers' hp below the threshold and calls `Game.UpdateWrinklers()` once, so the game's own code applies the multipliers, drops and `Game.Earn` immediately. It then checks:
+  - every target is dead (`phase 0`, `sucked 0`), so the next game frame cannot pay them again;
+  - `Game.cookiesEarned` rose by the expected amount (Σ sucked × multiplier, plus at most one frame of feeding), within floating-point tolerance.
+
+  It returns `{n, expected, gained, ok}`.
 
 **Ascension** (`engines/ascension.js`, 2 s; off by default)
 - When to ascend:
   - the first ascension at prestige 365;
   - later ones when pending prestige ≥ current prestige × `minGainRatio`, or when the next heavenly-upgrade milestone becomes affordable;
   - never before `minRunMinutes`.
-- Before ascending: back up the save, pop wrinklers, sell buildings, buy the Chocolate egg.
+- Before ascending (`prepare()`), each step checked and in this order:
+  1. back up the save;
+  2. pop wrinklers and verify the payout;
+  3. sell buildings, keeping one Grandma while any wrinkler lives;
+  4. buy the Chocolate egg and verify it paid 5% of a bank that already includes the wrinkler cookies.
+
+  If any check fails, the ascension is aborted before the next step and held off for 10 minutes.
 - In heaven:
   - buys heavenly upgrades one milestone group at a time, parents first, and finishes a group before starting the next. The groups run: Legacy, Heavenly cookies, the dragon, the boxes, Heavenly luck, slot I and Heralds; then Season switcher, Golden switch and Starter kit; then the Twin Gates and angels with Kitten angels; then Lucky digit and the slot II group; then the Synergies and demons; then the Unshackled, Star and wrinkler group; then sugar upgrades and Aura gloves; then Fortune cookies and Pet the dragon. Leftover chips go to anything costing under 5% of them;
   - fills empty permanent upgrade slots with the most expensive upgrades owned in the past run, kittens first;
@@ -125,6 +172,9 @@ Every module is one file under `src/` that exposes a `tick()`.
   - It grows Meddleweed when spores are still missing.
   - Soil: Wood chips or Fertilizer while breeding.
 - **Production mode:** Golden clover / Clover / Baker's wheat by mode, on Clay soil.
+- **Keeps useful plants:** young parent plants that are already in the ground count as part of the layout, so they aren't uprooted when the layout is recomputed (a new recipe, or a Farm level-up growing the plot). A layout change needs a clear score gain (hysteresis).
+  - If the plot is so full of parents that no layout leaves room for a mutation, it picks the layout that clears the **fewest** parents (`clearParents`) instead of clearing the plot.
+- **Sacrifice** (`M.convert`, +10 lumps, re-locks every seed but Baker's wheat): only from the *Sacrifice garden…* button, only with all 34 seeds unlocked, only with `garden.sacrifice` on, and only after a confirmation that explains the seed reset. A backup is made first. Never automatic.
 - Spends at most `garden.spendFraction` of the spendable bank.
 
 **Stock Market** (`minigames/market.js`, 5 s; off by default)
@@ -136,4 +186,4 @@ Every module is one file under `src/` that exposes a `tick()`.
 
 ## UI (`ui/panel.js`)
 
-The panel has three tabs: Status, Settings and Log. It updates text in place every 500 ms, and stops key presses from leaking to the game's hotkeys while you type.
+The panel has four tabs: Status, Settings, Backups (history, Restore…, Download, Delete…) and Log. It updates text in place every 500 ms, and stops key presses from leaking to the game's hotkeys while you type.
