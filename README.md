@@ -56,6 +56,7 @@ Tabs:
   3. buys the Chocolate egg and verifies it paid 5% of a bank that already includes the wrinkler cookies.
 
   If any check fails, it aborts before anything irreversible, logs why, and holds off for 10 minutes. It never selects Born Again.
+- **Grandmapocalypse:** with *Buy research* on (default) and the grandma policy *auto/embrace* (default), the bot buys **One mind**, confirming the game's warning prompt itself, because the wrinklers it brings are worth several times your CpS. To avoid that, set the grandma policy to *pledge* or *covenant*, or turn off *Buy research*.
 - **Hard reset:** the bot never triggers one. If you hard-reset, the bot stops itself.
 - **Shiny wrinklers:** never popped unless you enable *Allow popping shiny*. While a protected shiny lives, the bot also skips anything that would make the game pop it: buying Elder Pledge or Covenant, or selling or sacrificing the last Grandma.
 - **Garden sacrifice:** never automatic. The *Sacrifice garden…* button works only when all 34 seeds are unlocked **and** *Offer garden sacrifice* is on. It explains that every seed except Baker's wheat will be re-locked, asks for confirmation, and makes a backup first.

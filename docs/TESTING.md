@@ -36,6 +36,22 @@
 | | Confirmed sacrifice: backup first, +10 lumps, seeds reset to 1 | ✅ |
 | Boot | Loads stopped (`autoStart` false), tabs Status / Settings / Backups / Log | ✅ |
 
+**Valuation audit** (`audit` group, added after a report that the bot wouldn't buy Bingo center at a 3.3-quintillion bank). Every non-heavenly upgrade was run through the simulator with 10+ of every building. 640 of 678 change CpS or clicks. The other 38 were classified one by one, which found these gaps, now fixed:
+- **Research chain not credited:** Bingo center was valued only by Grandmas ×4.
+  - Now, at 94 T CpS, it is credited +131% of income from the chain, with a payback under 15 s.
+  - Live with a 3.3-quintillion bank, the bot bought it 1.8 s after start.
+- **One mind could never be bought:** the game's confirmation prompt blocked `buy()`, which would have reopened the prompt on every tick. Now it is bought with the bypass, with no prompt left open.
+- **Wrinklers' stored cookies ignored:** the bot counted the drain but not the payback, so with 10 wrinklers it valued production at 0.5× CpS instead of 6×.
+  - The model matched the game's measured income within 0.1% (255.5 vs 255.7 M/s).
+  - One mind is now valued with its wrinklers: +188% of income in the test.
+- **Reindeer upgrades valued at zero:** now valued during Christmas (about +10.2 M/s each at 42 M CpS).
+- **A crumbly egg valued at zero,** so the dragon never hatched. Now it is bought.
+- **Shimmering veil never turned on in idle mode:** now it is a candidate worth +50% CpS with the Golden switch on. While it is on, golden cookies are left alone and the big cookie isn't clicked.
+- **Golden switch ignored by the golden-cookie model:** income is now zero while the switch is on.
+- **Milk from count achievements not credited:** reaching an upgrade-count achievement (Upgrader in the test) now adds its milk in the simulator.
+- **Regression guard:** the test fails if any purchasable upgrade is invisible to the simulator and not explicitly handled. Result: none.
+- The full suite passed **64 / 64**. Three price checks were skipped because no upgrade was affordable under those buffs on this run; they passed on earlier runs.
+
 **Golden cookie valuation** (`golden` group, added after a report that the bot wouldn't buy Serendipity with 8 trillion banked):
 - The old flat weight credited Serendipity with 10.5% of income in hybrid mode, a payback of about 23 h at a 385-billion-bank economy, so it was never chosen.
 - The spawn interval from the model matches a Monte Carlo of the game's spawn loop: 7.44 / 3.87 / 2.02 min, within 0.1%.
@@ -84,7 +100,12 @@ Same disposable-save approach, code evaluated in the page; the install path was 
 
 - **Clicks:** the game accepts one click per 20 ms, so about 40–50/s is the real maximum. The bot doesn't bypass this.
 - **Background tabs:** browsers throttle hidden tabs. The worker heartbeat helps, but the game's own loop also slows down.
-- **Strategic values are estimates:** golden-cookie upgrades use a model of the game's spawn and outcome rules. It is conservative: no buff stacking, and chain and storm valued as a Lucky. The remaining upgrades with no direct CpS effect (wrinkler upgrades, season items) use the fixed weights in `purchase.js` `STRATEGIC`.
+- **Models, not simulations:**
+  - Golden cookies, reindeer, wrinklers and the research chain use models of the game's rules. Golden cookies are modelled conservatively: no buff stacking, and chain and storm valued as a Lucky.
+  - The wrinkler factor assumes the stored cookies are eventually collected, which the bot does when it pops for purchases or before ascending.
+  - The research horizon (8 h) and the wrinkler ramp horizon (4 h) are fixed choices.
+  - A handful of upgrades (A crumbly egg, price discounts, drop rates) use fixed weights in `purchase.js` `STRATEGIC`.
+- **Not modelled at all:** Elder frenzy from wrath cookies is counted as a wrath outcome only through the game's outcome list. Sugar lumps and minigame effects of upgrades are not valued.
 - **Godzamok** uses a heuristic estimate of click income during Devastation, guarded by `sellSafety`.
 - **No aura swaps during combos.**
 - **Garden:** Juicy queenbeet takes days, and the Everdaisy 3+3 layout is approximated. When a plot is full of parents, a few are still cleared to make room for a mutation.

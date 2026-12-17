@@ -37,9 +37,25 @@ Every module is one file under `src/` that exposes a `tick()`.
 
 **Purchases** (`engines/purchase.js`, 300 ms)
 - For every building at 1, 10, 100 and max-affordable, and for every store upgrade, the simulator measures the gain:
-  - Δ(CpS after wrinkler drain) + click rate × Δ(cookies per click);
-  - plus the **golden-cookie income** it adds (below);
-  - plus a *strategic value* for the remaining upgrades with no direct CpS effect, such as wrinkler upgrades. That value is weighted by mode.
+  - the change in **realised income**, measured with the candidate applied: CpS × the *wrinkler factor* + click rate × cookies per click + *golden-cookie* and *reindeer* income (models below);
+  - plus, for Bingo center and each research upgrade, the *research option value* of what it unlocks;
+  - plus a *strategic value* for the few upgrades no model covers (A crumbly egg, price discounts, drop rates).
+- **Coverage audit:** every non-heavenly upgrade in the game was run through the simulator. 640 of 678 change CpS or clicks directly. Each of the other 38 is either handled explicitly (a model above, a strategic value, a module) or documented as worthless to the bot: Weighted sleighs (the bot pops reindeer at once), and Fern tea and Fortune #102 (offline production only). The `audit` regression test fails if a new upgrade appears that the bot can't value.
+- **Wrinkler factor:** with n wrinklers attached, the bank gets CpS × (1 − c), where c = min(1, n/20) (× wrinklerEat, × Dragon Guts). Each wrinkler also stores c × CpS and pays it back × its pop multiplier. Realised production is CpS × (1 − c + popMult × n × c), about 6× with 10 wrinklers, and the bot collects it when it pops them for purchases or before ascending.
+  - New wrinklers spawn only while the elder wrath is > 0: each empty slot has chance 0.00001 × wrath per frame (× Unholy bait, Skruuia, wrinklerSpawn effects). The factor is averaged over 4 hours as the slots fill.
+  - The wrath used is the one the grandma policy leads to: under *embrace*, One mind / Communal brainsweep / Elder Pact raise it, so One mind is valued with the wrinklers it brings. Under *pledge* or *covenant* they add none.
+  - Checked against the game: with 10 wrinklers attached, realised income was 255.5 M/s against 255.7 M/s predicted.
+- **Research chain:** Bingo center starts the research chain, and each research upgrade starts the next (30 min each, 3 min with Persistent memory).
+  - A chain upgrade is also credited, for each later item j, with max(0, gain_j × (8 h − t_j) − price_j) / 8 h, where t_j is that item's research delay. gain_j is measured with every earlier item bought.
+  - The setting *Buy research* (default on) controls this.
+  - **One mind** asks for confirmation in a game prompt. The bot buys it with the game's bypass, logging that the grandma policy and the *Buy research* setting are the confirmation. Without the bypass, `buy()` only reopens the prompt on every tick.
+- **Reindeer** (Christmas only, when reindeer are popped): each pays max(25, 60 s of CpS), ×2 with Ho ho ho-flavored frosting, on a 3–6 min timer that Reindeer baking grounds halves.
+- **Shimmering veil:** +50% CpS, but it breaks when the big cookie, a golden cookie or a reindeer is clicked.
+  - In idle mode (without idle clicking), turning it on is a purchase candidate, valued by the simulator against the golden-cookie and reindeer income it gives up.
+  - While it is on, the bot pops no golden cookies or reindeer and doesn't click.
+  - In other modes clicking would break it, so the bot doesn't buy it.
+- **Golden switch:** while it is on, no golden cookies spawn, so golden-cookie income is zero.
+- **Milk:** besides the per-building "own N" achievements, the simulator credits the achievements for total buildings, upgrades owned and the lowest building count (Builder …, Enhancer …, Centennial …), which add milk for kitten upgrades.
 - **Golden cookie model** (`gcIncome`): expected golden-cookie income in cookies/s, from the game's own rules.
   - *Interval:* the game's spawn timer (`shimmerTypes.golden.getMinTime/getMaxTime`, so every frequency upgrade, aura and god is included) and its per-frame spawn chance ((t − min)/(max − min))^5. That works out to 7.44 min with no upgrades, 3.87 min with Lucky day and 2.02 min with Serendipity too, matching a Monte Carlo of the game's loop.
   - *Outcomes:* the game's outcome list, each equally likely: Frenzy, Lucky, Click frenzy, building special, chain/storm and the dragon-aura outcomes. When the Grandmapocalypse is on, wrath cookies at the game's odds (clot, ruin, blood frenzy …).
@@ -52,7 +68,7 @@ Every module is one file under `src/` that exposes a `tick()`.
 
     Chain and storm count as one Lucky each, and stacked buffs (Frenzy × Click frenzy) are not counted, so the model is on the low side.
   - The result is scaled by the mode's golden-cookie weight: active 1, hybrid 0.7, idle 0.2 (0 with Asceticism).
-  - Golden-cookie upgrades (Lucky day, Serendipity, Get lucky, Golden goose egg, Dragon fang, Green yeast digestives, …) are valued by the change in this income with the upgrade applied. Every other candidate's gain is scaled by the same golden-cookie share, because golden cookies pay in proportion to production.
+  - Buff payouts (Frenzy and the others) use realised production, so they include what wrinklers store. Lucky and Ruin use the game's own CpS cap.
 - Ranking is by **payback = time to afford + price / gain**. Each choice is logged with the runner-up and 1 min / 10 min / 1 h / 24 h net-gain horizons.
 - **Prices are what the game will actually charge:**
   - Live state: every price goes through `Game.modifyBuildingPrice` / `getPrice()` at evaluation time, so Everything must go, Crafty pixies, Nasty goblins and Haggler's luck/misery are included.

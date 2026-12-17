@@ -16,6 +16,7 @@ CCA.clicker = (function () {
     var bm = CCA.util.buffMults();
     var clickBuff = bm.click > 1.5 || !!Game.buffs['Devastation'];
     if (mode === 'idle' && !c.clickInIdle && !clickBuff) { target = 0; reason = 'idle mode'; return; }
+    if (CCA.purchase && CCA.purchase.veilHeld && CCA.purchase.veilHeld()) { target = 0; reason = 'keeping the Shimmering veil intact'; return; }
     if (clickBuff && c.boostDuringBuffs) { target = 50; reason = 'click buff ×' + CCA.util.fmt(bm.click) + ' — max throughput'; return; }
     if (CCA.combo && CCA.combo.state && CCA.combo.state.active) { target = 50; reason = 'combo active'; return; }
     if (c.autoThrottle) {

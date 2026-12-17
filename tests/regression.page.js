@@ -187,6 +187,140 @@ window.CCAtests = (function () {
     function U_baseInc() { var r = 0; CCA.sim.run(function (S) { var m = S.measure(); r = m.cps * (1 - m.sucked) + CCA.clicker.planningRate() * m.click; }); return r; }
   };
 
+  groups.audit = async function () {
+    var G = 'valuation audit';
+    var cfg0 = JSON.parse(JSON.stringify(CCA.cfg()));
+    var wasRunning = CCA.core.state().state === 'running';
+    CCA.core.pause();
+    var U_ = Game.Upgrades, keep = {}, season0 = Game.season, wrath0 = Game.elderWrath;
+    function mark(n, v) { if (!(n in keep)) keep[n] = { b: U_[n].bought, u: U_[n].unlocked }; U_[n].bought = v; }
+    function cand(ev, name) { return ev.list.filter(function (c) { return c.kind === 'upgrade' && c.obj.name === name; })[0]; }
+    function offer(name) { mark(name, 0); Game.Unlock(name); }
+    var W = Game.wrinklers;
+    function clearW() { for (var i = 0; i < W.length; i++) { W[i].phase = 0; W[i].sucked = 0; W[i].hp = Game.wrinklerHP; W[i].type = 0; } }
+    try {
+      CCA.config.set('mode', 'hybrid'); CCA.config.set('purchase.allowTech', true); CCA.config.set('grandma.policy', 'auto');
+      for (var nm in Game.buffs) Game.buffs[nm].time = 0;
+      await sleep(200);
+      clearW();
+      Game.Earn(1e20);
+
+      // 1. Wrinkler factor against the game's real income: 10 wrinklers attached for 3 s.
+      Game.elderWrath = 0;
+      for (var i = 0; i < 10; i++) { W[i].phase = 2; W[i].close = 1; W[i].hp = Game.wrinklerHP; W[i].sucked = 0; W[i].type = 0; }
+      Game.recalculateGains = 1; Game.CalculateGains(); // the game updates cpsSucked in CalculateGains
+      await sleep(300);
+      var pm = CCA.wrinklers.popMult({ type: 0 }), e0 = Game.cookiesEarned, t0 = Date.now(), s0 = 0;
+      for (i = 0; i < 10; i++) s0 += W[i].sucked;
+      await sleep(3000);
+      var secs = (Date.now() - t0) / 1000, s1 = 0;
+      for (i = 0; i < 10; i++) s1 += W[i].sucked;
+      var realised = (Game.cookiesEarned - e0) + (s1 - s0) * pm;
+      var wf = CCA.purchase.models.wrinklerFactor(0);
+      var predicted = Game.cookiesPs * wf * secs;
+      ok(G, 'wrinkler factor matches the game: realised income with 10 wrinklers ≈ CpS × factor', rel(realised, predicted) < 0.08,
+        { factor: wf, realisedPerSec: realised / secs, predictedPerSec: predicted / secs, cps: Game.cookiesPs, sucked: Game.cpsSucked });
+      clearW();
+
+      // 2. One mind: valued with the wrinklers it brings, and bought without opening the game's prompt.
+      ['Bingo center/Research facility', 'Specialized chocolate chips', 'Designer cocoa beans', 'Ritual rolling pins', 'Underworld ovens'].forEach(function (n) { mark(n, 1); });
+      ['Exotic nuts', 'Communal brainsweep', 'Arcane sugar', 'Elder Pact'].forEach(function (n) { mark(n, 0); });
+      offer('One mind'); Game.RebuildUpgrades();
+      var ev = CCA.purchase.evaluate(), om = cand(ev, 'One mind');
+      ok(G, 'One mind is valued with its wrinklers (embrace policy)', om && om.gain > 0 && om.note.indexOf('wrinklers') >= 0, om ? { gain: om.gain, pct: om.pct, note: om.note } : 'not a candidate');
+      Game.promptOn = 0;
+      var bought = om ? CCA.purchase._buy(om) : false;
+      ok(G, 'One mind is bought through the bot without opening the game\'s confirmation prompt', bought && U_['One mind'].bought && !Game.promptOn, { bought: bought, promptOn: Game.promptOn });
+      if (Game.promptOn) Game.ClosePrompt();
+      mark('One mind', 0); Game.elderWrath = 0;
+
+      // 3. Bingo center: credited with the research chain it starts.
+      ['Bingo center/Research facility', 'Specialized chocolate chips', 'Designer cocoa beans', 'Ritual rolling pins', 'Underworld ovens', 'One mind', 'Exotic nuts', 'Communal brainsweep', 'Arcane sugar', 'Elder Pact'].forEach(function (n) { mark(n, 0); });
+      offer('Bingo center/Research facility'); Game.RebuildUpgrades();
+      // This save's CpS is far too small for quadrillion-cookie research to pay back, so make the later
+      // research items cheap for this check (the chain is then clearly worth buying).
+      var RCH = ['Specialized chocolate chips', 'Designer cocoa beans', 'Ritual rolling pins', 'Underworld ovens', 'One mind', 'Exotic nuts', 'Communal brainsweep', 'Arcane sugar', 'Elder Pact'];
+      var bp = RCH.map(function (n) { return U_[n].basePrice; });
+      RCH.forEach(function (n) { U_[n].basePrice = 1; });
+      try {
+        var bc = cand(CCA.purchase.evaluate(), 'Bingo center/Research facility');
+        CCA.config.set('purchase.allowTech', false);
+        var bcOff = cand(CCA.purchase.evaluate(), 'Bingo center/Research facility');
+        CCA.config.set('purchase.allowTech', true);
+      } finally { RCH.forEach(function (n, i) { U_[n].basePrice = bp[i]; }); }
+      ok(G, 'Bingo center is credited with the research it unlocks', bc && bcOff && bc.note.indexOf('unlocks research') >= 0 && bc.gain > bcOff.gain * 1.5,
+        bc && bcOff ? { withChain: bc.gain, directOnly: bcOff.gain, note: bc.note, payback: bc.payback } : 'not a candidate');
+
+      // 4. Reindeer upgrades during Christmas.
+      Game.season = 'christmas';
+      offer('Reindeer baking grounds'); offer('Ho ho ho-flavored frosting'); Game.RebuildUpgrades();
+      var ev4 = CCA.purchase.evaluate(), rb = cand(ev4, 'Reindeer baking grounds'), hh = cand(ev4, 'Ho ho ho-flavored frosting');
+      ok(G, 'Christmas: Reindeer baking grounds and Ho ho ho-flavored frosting have value', rb && hh && rb.gain > 0 && hh.gain > 0,
+        { baking: rb && rb.gain, frosting: hh && hh.gain, reindeerPerSec: CCA.purchase.models.reindeerIncome(Game.cookiesPs) });
+      Game.season = season0;
+
+      // 5. A crumbly egg.
+      if (!keep['A crumbly egg'] && !U_['A crumbly egg'].bought) { offer('A crumbly egg'); Game.RebuildUpgrades(); }
+      var egg = cand(CCA.purchase.evaluate(), 'A crumbly egg');
+      ok(G, 'A crumbly egg has value (unlocks the dragon)', egg ? egg.gain > 0 : U_['A crumbly egg'].bought, egg ? { gain: egg.gain } : 'already owned');
+
+      // 6. Shimmering veil in idle mode.
+      mark('Shimmering veil', 1); mark('Shimmering veil [off]', 0); Game.Unlock('Shimmering veil [off]');
+      mark('Golden switch [off]', 1); // idle mode normally runs with the Golden switch on
+      Game.season = '';
+      CCA.config.set('mode', 'idle'); Game.RebuildUpgrades();
+      var veil = cand(CCA.purchase.evaluate(), 'Shimmering veil [off]');
+      ok(G, 'idle: turning the Shimmering veil on is a candidate worth ≈ +50% CpS', veil && veil.gain > 0.3 * Game.cookiesPs, veil ? { gain: veil.gain, cps: Game.cookiesPs } : 'not a candidate');
+      CCA.config.set('mode', 'hybrid');
+      ok(G, 'hybrid: the veil is not bought (clicking breaks it)', !cand(CCA.purchase.evaluate(), 'Shimmering veil [off]'));
+      CCA.config.set('mode', 'idle'); mark('Shimmering veil [off]', 1);
+      var gs = new Game.shimmer('golden', { noWrath: 1 });
+      CCA.golden.tick(); CCA.clicker.tick(Date.now());
+      ok(G, 'idle with the veil on: golden cookies are left alone and the big cookie is not clicked', !gs.popped && Game.shimmers.indexOf(gs) >= 0 && CCA.clicker.status().target === 0,
+        { popped: !!gs.popped, clickTarget: CCA.clicker.status().target });
+      if (Game.shimmers.indexOf(gs) >= 0) gs.die();
+      mark('Golden switch [off]', 0); Game.season = season0;
+      CCA.config.set('mode', 'hybrid');
+
+      // 7. Milk from upgrade-count achievements is credited by the simulator.
+      var thr = [[20, 'Enhancer'], [50, 'Augmenter'], [100, 'Upgrader'], [200, 'Lord of Progress'], [300, 'The full picture']].filter(function (a) { return !Game.Achievements[a[1]].won; })[0];
+      var cu = Game.UpgradesInStore.filter(function (u) { return !u.bought && Game.CountsAsUpgradeOwned(u.pool) && u.pool !== 'toggle'; })[0];
+      if (thr && cu) {
+        var got = 0;
+        CCA.sim.run(function (S) { Game.UpgradesOwned = thr[0] - 1; var a0 = Game.AchievementsOwned; S.withUpgrade(cu, function () { got = Game.AchievementsOwned - a0; }); });
+        ok(G, 'buying the upgrade that reaches an upgrade-count achievement adds its milk', got >= 1, { achievement: thr[1], added: got });
+      }
+
+      // 8. Every purchasable upgrade the CpS formula cannot see is handled explicitly.
+      var HANDLED = { 'Get lucky': 'golden model', 'Golden goose egg': 'golden model', 'Green yeast digestives': 'golden model', 'Dragon fang': 'golden model',
+        'Reindeer baking grounds': 'reindeer model', 'Ho ho ho-flavored frosting': 'reindeer model', 'Weighted sleighs': 'no value: the bot pops reindeer at once',
+        'Wrinklerspawn': 'wrinkler model', 'Sacrificial rolling pins': 'pledge policy value', 'A crumbly egg': 'strategic', 'Dragon teddy bear': 'strategic', 'Omelette': 'strategic',
+        'Season savings': 'strategic', 'Toy workshop': 'strategic', "Santa's bottomless bag": 'strategic', 'Faberge egg': 'strategic', 'Ichor syrup': 'strategic',
+        'Fern tea': 'no value: offline production only', 'Fortune #102': 'no value: offline production only',
+        'Heavenly chip secret': 'prestige-dependent (visible with prestige)', 'Heavenly cookie stand': 'prestige-dependent', 'Heavenly bakery': 'prestige-dependent',
+        'Heavenly confectionery': 'prestige-dependent', 'Heavenly key': 'prestige-dependent' };
+      var saved = {}, unhandled = [];
+      for (var k in Game.Objects) { saved[k] = Game.Objects[k].amount; Game.Objects[k].amount = Math.max(saved[k], 10); }
+      try {
+        CCA.sim.run(function (S) {
+          var b = S.measure();
+          for (var n in U_) { var u = U_[n];
+            if (u.bought || u.pool === 'prestige' || u.pool === 'prestigeDecor' || u.pool === 'debug' || u.pool === 'unused' || u.pool === 'toggle') continue;
+            var r = S.withUpgrade(u, S.measure);
+            if (r.cps === b.cps && r.click === b.click && !HANDLED[n]) unhandled.push(n);
+          }
+        });
+      } finally { for (k in saved) Game.Objects[k].amount = saved[k]; Game.CalculateGains(); }
+      ok(G, 'no purchasable upgrade is invisible to the bot without explicit handling', unhandled.length === 0, unhandled);
+    } finally {
+      for (var n2 in keep) { U_[n2].bought = keep[n2].b; U_[n2].unlocked = keep[n2].u; }
+      Game.season = season0; Game.elderWrath = wrath0; clearW();
+      CCA.config.set('mode', cfg0.mode); CCA.config.set('purchase.allowTech', cfg0.purchase.allowTech); CCA.config.set('grandma.policy', cfg0.grandma.policy);
+      Game.RebuildUpgrades(); Game.CalculateGains();
+      if (wasRunning) CCA.core.start();
+    }
+  };
+
   groups.garden = async function () {
     var G = 'garden';
     var M = Game.Objects['Farm'].minigame;

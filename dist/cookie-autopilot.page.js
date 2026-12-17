@@ -277,24 +277,50 @@ CCA.sim = (function () {
     return n;
   }
 
+  // v2.058 achievements for total buildings, upgrades owned and the lowest building count (milk → kittens).
+  var COUNT_ACHIEVS = {
+    buildings: [[100, 'Builder'], [500, 'Architect'], [1000, 'Engineer'], [2500, 'Lord of Constructs'], [5000, 'Grand design'], [7500, 'Ecumenopolis'], [10000, 'Myriad']],
+    upgrades: [[20, 'Enhancer'], [50, 'Augmenter'], [100, 'Upgrader'], [200, 'Lord of Progress'], [300, 'The full picture'], [400, 'When there\'s nothing left to add'],
+      [500, 'Kaizen'], [600, 'Beyond quality'], [700, 'Oft we mar what\'s well']],
+    both: [[4000, 300, 'Polymath'], [8000, 400, 'Renaissance baker']],
+    min: [[1, 'One with everything'], [100, 'Centennial'], [150, 'Centennial and a half'], [200, 'Bicentennial'], [250, 'Bicentennial and a half'],
+      [300, 'Tricentennial'], [350, 'Tricentennial and a half'], [400, 'Quadricentennial'], [450, 'Quadricentennial and a half'],
+      [500, 'Quincentennial'], [550, 'Quincentennial and a half'], [600, 'Sexcentennial'], [650, 'Sexcentennial and a half'], [700, 'Septcentennial']]
+  };
+  function unwon(name) { var a = Game.Achievements[name]; return a && !a.won; }
+  /** Number of not-yet-won count achievements whose condition holds in the current (simulated) state. */
+  function countAchievsMet() {
+    var b = 0, mn = Infinity, up = Game.UpgradesOwned, n = 0;
+    for (var k in Game.Objects) { b += Game.Objects[k].amount; mn = Math.min(mn, Game.Objects[k].amount); }
+    COUNT_ACHIEVS.buildings.forEach(function (a) { if (b >= a[0] && unwon(a[1])) n++; });
+    COUNT_ACHIEVS.upgrades.forEach(function (a) { if (up >= a[0] && unwon(a[1])) n++; });
+    COUNT_ACHIEVS.both.forEach(function (a) { if (b >= a[0] && up >= a[1] && unwon(a[2])) n++; });
+    COUNT_ACHIEVS.min.forEach(function (a) { if (mn >= a[0] && unwon(a[1])) n++; });
+    return n;
+  }
+
   function withBuildings(me, n, fn) {
-    var ach = newTieredAchievs(me, me.amount, me.amount + n);
-    me.amount += n; Game.BuildingsOwned += n; Game.AchievementsOwned += ach;
+    var ach = newTieredAchievs(me, me.amount, me.amount + n), c0 = countAchievsMet();
+    me.amount += n; Game.BuildingsOwned += n;
+    ach += countAchievsMet() - c0;
+    Game.AchievementsOwned += ach;
     try { return fn(); } finally { me.amount -= n; Game.BuildingsOwned -= n; Game.AchievementsOwned -= ach; }
   }
 
   function withUpgrade(u, fn) {
-    var prev = u.bought;
+    var prev = u.bought, c0 = countAchievsMet();
     u.bought = 1;
     var counts = Game.CountsAsUpgradeOwned(u.pool);
     if (counts) Game.UpgradesOwned++;
-    try { return fn(); } finally { u.bought = prev; if (counts) Game.UpgradesOwned--; }
+    var ach = countAchievsMet() - c0;
+    Game.AchievementsOwned += ach;
+    try { return fn(); } finally { u.bought = prev; if (counts) Game.UpgradesOwned--; Game.AchievementsOwned -= ach; }
   }
 
   return {
     begin: begin, end: end, measure: measure,
     withBuildings: withBuildings, withUpgrade: withUpgrade,
-    newTieredAchievs: newTieredAchievs,
+    newTieredAchievs: newTieredAchievs, countAchievsMet: countAchievsMet,
     /** Convenience: run fn(api) inside a session, always closing it. */
     run: function (fn) {
       begin();
@@ -474,6 +500,7 @@ CCA.clicker = (function () {
     var bm = CCA.util.buffMults();
     var clickBuff = bm.click > 1.5 || !!Game.buffs['Devastation'];
     if (mode === 'idle' && !c.clickInIdle && !clickBuff) { target = 0; reason = 'idle mode'; return; }
+    if (CCA.purchase && CCA.purchase.veilHeld && CCA.purchase.veilHeld()) { target = 0; reason = 'keeping the Shimmering veil intact'; return; }
     if (clickBuff && c.boostDuringBuffs) { target = 50; reason = 'click buff ×' + CCA.util.fmt(bm.click) + ' — max throughput'; return; }
     if (CCA.combo && CCA.combo.state && CCA.combo.state.active) { target = 50; reason = 'combo active'; return; }
     if (c.autoThrottle) {
@@ -547,6 +574,9 @@ CCA.golden = (function () {
     tick: function () {
       if (CCA.util.gameBusy()) return;
       var cfg = CCA.cfg();
+      // An intact Shimmering veil (+50% CpS) breaks when any golden cookie or reindeer is clicked; in idle
+      // mode the bot keeps it (see purchase.veilHeld).
+      if (CCA.purchase && CCA.purchase.veilHeld && CCA.purchase.veilHeld()) return;
       for (var i = 0; i < Game.shimmers.length; i++) {
         var s = Game.shimmers[i];
         if (s.popped) continue;
@@ -588,7 +618,9 @@ CCA.golden = (function () {
  * price rules (per-unit rounding exactly as Building.buy charges, with live discounts and free buildings) and the exact
  * CpS + cookies-per-click it would produce (CCA.sim → Game.CalculateGains, buffs stripped).
  *
- *   gain      = ΔCpS + clickRate × Δ(cookies per click) + Δ(golden-cookie income, see gcIncome) + strategic value
+ *   gain      = Δ(realised income) + research option value + strategic value, where realised income =
+ *               CpS × wrinkler factor + clickRate × cookies per click + golden-cookie and reindeer income,
+ *               all measured with the candidate applied (see wrinklerFactor, gcIncome, reindeerIncome, chainFrom)
  *   wait      = max(0, price − spendable) / income
  *   payback   = wait + price / gain             ← ranking metric (lower is better)
  *   value(H)  = gain × max(0, H − wait) − price  ← reported for each configured horizon
@@ -607,7 +639,7 @@ CCA.purchase = (function () {
   // Upgrades never bought by the optimizer (handled by other modules or are switches/selectors).
   var EXCLUDE = {
     'Chocolate egg': 1, 'Elder Pledge': 1, 'Elder Covenant': 1, 'Revoke Elder Covenant': 1,
-    'Golden switch [off]': 1, 'Golden switch [on]': 1, 'Shimmering veil [off]': 1, 'Shimmering veil [on]': 1,
+    'Golden switch [off]': 1, 'Golden switch [on]': 1, 'Shimmering veil [on]': 1,
     'Sugar frenzy': 1, 'Festive biscuit': 1, 'Ghostly biscuit': 1, 'Lovesick biscuit': 1, 'Fool\'s biscuit': 1,
     'Bunny biscuit': 1, 'Background selector': 1, 'Milk selector': 1, 'Golden cookie sound selector': 1,
     'Jukebox': 1, 'Shimmering veil': 1
@@ -617,7 +649,9 @@ CCA.purchase = (function () {
   // Strategic value of upgrades the CpS formula can't see, as a fraction of base income.
   // Golden-cookie upgrades are not here: they are valued by the golden cookie model below (gcIncome).
   var STRATEGIC = {
-    'Wrinklerspawn': { wr: 0.05 }, 'Sacrilegious corruption': { wr: 0.05 }, 'Elder spice': { wr: 0.05 },
+    // Unlocks the dragon (its auras and drops); costs 25 cookies, so any positive value buys it.
+    'A crumbly egg': { flat: 0.05 }, 'Dragon teddy bear': { flat: 0.003 }, 'Omelette': { flat: 0.002 },
+    'Sacrificial rolling pins': { pledge: 0.005 },
     'Faberge egg': { flat: 0.01 }, 'Toy workshop': { flat: 0.01 }, 'Season savings': { flat: 0.01 },
     'Santa\'s bottomless bag': { flat: 0.005 }, 'Naughty list': { flat: 0.005 },
     'Ichor syrup': { flat: 0.01 }, 'Sugar craving': { flat: 0.01 }, 'Lucky grandmas': { flat: 0 }
@@ -630,7 +664,6 @@ CCA.purchase = (function () {
     if (cfg.mode === 'hybrid') return 0.7;
     return U.godLevel('asceticism') ? 0 : 0.2;
   }
-  function wrWeight() { return CCA.cfg().mode === 'active' ? 0.3 : 1; }
 
   // ---- Golden cookie value model -------------------------------------------------------------------
   // Expected golden-cookie income in cookies/s, from the game's own v2.058 rules, so that upgrades which
@@ -645,11 +678,6 @@ CCA.purchase = (function () {
   //             durations × the game's effect-duration multiplier. Chain and storm are counted
   //             conservatively as one Lucky each. Combos of several buffs are not counted (conservative).
   // The result is multiplied by the mode's gcWeight() (how fully the bot exploits golden cookies).
-  var GC_UPGRADES = {
-    'Lucky day': 1, 'Serendipity': 1, 'Get lucky': 1, 'Golden goose egg': 1, 'Green yeast digestives': 1,
-    'Dragon fang': 1, 'Lasting fortune': 1, 'Decisive fate': 1, 'Lucky digit': 1, 'Lucky number': 1,
-    'Lucky payout': 1, 'Heavenly luck': 1
-  };
   var spawnCache = {};
   /** Expected frames from a timer restart to the spawn, for the game's spawn hazard. */
   function meanSpawnFrames(min, max) {
@@ -699,11 +727,12 @@ CCA.purchase = (function () {
     }
     return total;
   }
-  /** Expected cookies per golden (or wrath) cookie, for CpS C, click income K (cookies/s) and bank B. */
-  function gcValue(C, K, B, wrath) {
+  /** Expected cookies per golden (or wrath) cookie. Craw: the game's CpS (caps Lucky and Ruin); C: realised
+   *  production, including what wrinklers store (CpS buffs multiply it); K: click income; B: bank. */
+  function gcValue(Craw, C, K, B, wrath) {
     var d = effDurMod(wrath), mult = gainMult(wrath);
     function dur(s) { return Math.ceil(s * d); }
-    var lucky = mult * Math.min(B * 0.15, C * 900) + 13;
+    var lucky = mult * Math.min(B * 0.15, Craw * 900) + 13;
     var bs = 0, nb = 0, bsDebuff = 0;
     for (var k in Game.Objects) {
       var o = Game.Objects[k];
@@ -720,7 +749,7 @@ CCA.purchase = (function () {
       opts.push([0.19 * Game.auraMult('Reaper of Fields'), [harvest]], [0.19 * Game.auraMult('Dragonflight'), [flight]]);
       return outcomeAverage([6 * C * dur(77), lucky], opts);
     }
-    var clot = -0.5 * C * dur(66), ruin = -Math.min(B * 0.05, C * 600);
+    var clot = -0.5 * C * dur(66), ruin = -Math.min(B * 0.05, Craw * 600);
     var base = [clot, lucky, ruin];
     if (U.godLevel('scorn')) base = base.concat([clot, ruin, clot, ruin]);
     opts = [[0.3, [665 * C * dur(6)].concat(chainStorm)], [0.7 * pChain, chainStorm], [0.1, [776 * K * dur(13)]], [0.1, [0]]];
@@ -728,13 +757,83 @@ CCA.purchase = (function () {
     opts.push([0.05 * Game.auraMult('Reaper of Fields'), [harvest]], [0.05 * Game.auraMult('Dragonflight'), [flight]]);
     return outcomeAverage(base, opts);
   }
-  /** Expected golden-cookie income (cookies/s) at CpS C and click income K, weighted by gcWeight(). */
-  function gcIncome(C, K, bank, gcw) {
-    if (!gcw || !(C > 0)) return 0;
-    var w = Game.elderWrath, pw = (U.godLevel('scorn') || w >= 3) ? 1 : w === 2 ? 2 / 3 : w === 1 ? 1 / 3 : 0;
-    var v = (1 - pw) * gcValue(C, K, bank, false) + pw * gcValue(C, K, bank, true);
+  /** Expected golden-cookie income (cookies/s), weighted by gcWeight(); w = elder wrath level. */
+  function gcIncome(Craw, C, K, bank, gcw, w) {
+    // No golden cookies spawn while the Golden switch is on ('Golden switch [off]' bought = switch on).
+    if (!gcw || !(Craw > 0) || veilHeld() || Game.Has('Golden switch [off]')) return 0;
+    if (w === undefined) w = Game.elderWrath;
+    var pw = (U.godLevel('scorn') || w >= 3) ? 1 : w === 2 ? 2 / 3 : w === 1 ? 1 / 3 : 0;
+    var v = (1 - pw) * gcValue(Craw, C, K, bank, false) + pw * gcValue(Craw, C, K, bank, true);
     var T = (1 - pw) * gcIntervalSec(false) + pw * gcIntervalSec(true);
     return isFinite(T) && T > 0 ? gcw * v / T : 0;
+  }
+
+  // ---- Reindeer (Christmas) -----------------------------------------------------------------------
+  // v2.058: a reindeer pays max(25, 60 s of CpS) (×2 with Ho ho ho-flavored frosting), on the same kind of
+  // spawn timer as golden cookies (3–6 min, halved by Reindeer baking grounds). Only counted during
+  // Christmas, when the bot pops reindeer.
+  function reindeerIncome(Craw) {
+    var cfg = CCA.cfg(), R = Game.shimmerTypes && Game.shimmerTypes['reindeer'];
+    if (Game.season !== 'christmas' || !cfg.modules.golden || !cfg.golden.reindeer || veilHeld() || !R || !R.getMinTime) return 0;
+    var T = meanSpawnFrames(R.getMinTime({}), R.getMaxTime({})) / Game.fps + 1;
+    var moni = Math.max(25, Craw * 60) * (Game.Has('Ho ho ho-flavored frosting') ? 2 : 1) * Game.eff('reindeerGain');
+    return moni / T;
+  }
+
+  // ---- Shimmering veil ------------------------------------------------------------------------------
+  // The veil (+50% CpS) breaks when the big cookie, a golden cookie or a reindeer is clicked. In idle mode
+  // without idle clicking the bot clicks none of them, so it turns the veil on and then keeps it intact.
+  function veilWanted() {
+    var cfg = CCA.cfg();
+    return cfg.mode === 'idle' && !cfg.clicker.clickInIdle && Game.Has('Shimmering veil');
+  }
+  function veilHeld() { return veilWanted() && Game.Has('Shimmering veil [off]'); }
+
+  // ---- Wrinklers --------------------------------------------------------------------------------------
+  // v2.058: with n wrinklers attached, CpS shown in the bank drops by c = min(1, n × 1/20) (× wrinklerEat
+  // effects, × Dragon Guts), but every wrinkler stores c × CpS and pays it back × popMult when popped.
+  // Realised production is therefore CpS × (1 − c + popMult × n × c): about 6× with 10 wrinklers. The bot
+  // pops them for purchases and before ascending, so that value is real. New wrinklers spawn only while
+  // the elder wrath is > 0, each empty slot with chance 0.00001 × wrath per frame; the factor is averaged
+  // over WR_HORIZON as the empty slots fill. Shiny wrinklers are counted like normal ones (conservative
+  // only when popping shinies is allowed).
+  var WR_HORIZON = 4 * 3600;
+  /** The elder wrath the grandma policy leads to (One mind / Communal brainsweep / Elder Pact). */
+  function targetWrath() {
+    if (Game.Has('Elder Covenant') || Game.Objects['Grandma'].amount === 0) return 0;
+    var full = Game.Has('One mind') + Game.Has('Communal brainsweep') + Game.Has('Elder Pact');
+    return grandmaPolicy() === 'embrace' ? Math.max(Game.elderWrath, full) : Math.min(Game.elderWrath, full);
+  }
+  function wrinklerFactor(wrath) {
+    var s1 = (1 / 20) * Game.eff('wrinklerEat') * (1 + Game.auraMult('Dragon Guts') * 0.2);
+    var max = Game.getWrinklersMax(), n0 = 0;
+    for (var i = 0; i < Game.wrinklers.length; i++) if (Game.wrinklers[i].phase > 0 && Game.wrinklers[i].hp > 0) n0++;
+    n0 = Math.min(n0, max);
+    var pm = CCA.wrinklers.popMult({ type: 0 });
+    function f(n) { var c = Math.min(1, n * s1); return 1 - c + pm * n * c; }
+    if (!wrath || n0 >= max) return f(n0);
+    var lam = 0.00001 * wrath * Game.eff('wrinklerSpawn') * Game.fps;
+    if (Game.Has('Unholy bait')) lam *= 5;
+    var g = U.godLevel('scorn');
+    if (g === 1) lam *= 2.5; else if (g === 2) lam *= 2; else if (g === 3) lam *= 1.5;
+    if (Game.Has('Wrinkler doormat')) lam = 0.1 * Game.fps;
+    var acc = 0, N = 48;
+    for (var k = 0; k < N; k++) { var t = (k + 0.5) / N * WR_HORIZON; acc += f(max - (max - n0) * Math.exp(-lam * t)); }
+    return acc / N;
+  }
+
+  // ---- Research chain ---------------------------------------------------------------------------------
+  // Bingo center starts the research chain; each research upgrade starts the next one when bought, and each
+  // takes 30 min (3 min with Persistent memory). An upgrade in the chain is also worth what it unlocks:
+  // for each later item j, max(0, gain_j × (H − t_j) − price_j) / H, with t_j its research delay and
+  // H = RESEARCH_HORIZON. gain_j is measured with the simulator with every earlier item bought, so One
+  // mind carries the wrinklers it brings (under the embrace policy).
+  var RESEARCH = ['Bingo center/Research facility', 'Specialized chocolate chips', 'Designer cocoa beans', 'Ritual rolling pins',
+    'Underworld ovens', 'One mind', 'Exotic nuts', 'Communal brainsweep', 'Arcane sugar', 'Elder Pact'];
+  var RESEARCH_HORIZON = 8 * 3600;
+  function researchStepSec() {
+    if (Game.Has('Ultrascience')) return 5;
+    return (Game.baseResearchTime || Game.fps * 1800) / Game.fps / (Game.Has('Persistent memory') ? 10 : 1);
   }
 
   function grandmaPolicy() {
@@ -745,6 +844,7 @@ CCA.purchase = (function () {
 
   function excluded(u) {
     if (EXCLUDE[u.name]) return 'reserved for another module';
+    if (u.name === 'Shimmering veil [off]') return veilWanted() ? null : 'veil breaks on clicks (idle mode only)';
     if (u.pool === 'toggle' || u.pool === 'debug' || u.pool === 'prestige' || u.pool === 'prestigeDecor' || u.pool === 'unused') return 'switch/selector';
     if (u.choicesFunction) return 'selector';
     if (u.priceLumps > 0) return 'costs sugar lumps';
@@ -779,7 +879,8 @@ CCA.purchase = (function () {
 
   function signature() {
     var s = Game.BuildingsOwned + '|' + Game.UpgradesOwned + '|' + Game.UpgradesInStore.length + '|' + Game.AchievementsOwned + '|' +
-      Game.dragonAura + ',' + Game.dragonAura2 + '|' + Math.round(Game.cookies / Math.max(Game.cookiesPs * 30, 1)) + '|' + CCA.cfg().mode;
+      Game.dragonAura + ',' + Game.dragonAura2 + '|' + Math.round(Game.cookies / Math.max(Game.cookiesPs * 30, 1)) + '|' + CCA.cfg().mode + '|' +
+      Game.wrinklers.filter(function (w) { return w.phase > 0; }).length + '|' + Game.elderWrath + '|' + Game.season + '|' + Game.Has('Shimmering veil [off]');
     var T = U.minigame('Temple'); if (T) s += '|' + T.slot.join(',');
     return s;
   }
@@ -806,7 +907,7 @@ CCA.purchase = (function () {
     var res = reserve();
     var spendable = Math.max(0, Game.cookies - res);
     var inc = income();
-    var gcw = gcWeight(), wrw = wrWeight();
+    var gcw = gcWeight();
     var list = [];
 
     // Prices come from the LIVE game state, before the simulator strips buffs: Everything must go,
@@ -830,36 +931,54 @@ CCA.purchase = (function () {
     }
 
     CCA.sim.run(function (S) {
-      var base = S.measure();
-      var baseVal = base.cps * (1 - base.sucked) + rate * base.click;
-      var baseEff = Math.max(baseVal, 1e-9);
-      // Golden cookies scale with production, so every candidate's gain includes the golden-cookie income
-      // it adds; golden-cookie upgrades are re-measured with the upgrade applied.
-      var bank = Math.max(Game.cookies, res);
-      function gcOf(m) { return gcIncome(m.cps * (1 - m.sucked), rate * m.click, bank, gcw); }
-      var gcBase = gcOf(base);
+      // Every candidate is valued as the change in realised income: production (CpS × wrinkler factor),
+      // clicks, golden cookies and reindeer, each measured in the state with the candidate applied, so
+      // upgrades that change wrinklers, golden cookies or reindeer are valued through the same models.
+      var bank = Math.max(Game.cookies, res), allowTech = cfg.purchase.allowTech;
+      function value(m) {
+        var w = targetWrath(), wf = wrinklerFactor(w);
+        var prod = m.cps * wf, clk = rate * m.click;
+        var gc = gcIncome(m.cps, prod, clk, bank, gcw, w) + reindeerIncome(m.cps);
+        return { prod: prod, clk: clk, gc: gc, wf: wf, total: prod + clk + gc };
+      }
+      function now() { return value(S.measure()); }
+      var mb = S.measure(), vb = value(mb);
+      var baseEff = Math.max(vb.total, 1e-9), step = researchStepSec();
+      // Option value of the rest of the research chain after RESEARCH[j - 1], at delay t.
+      function chainFrom(j, t) {
+        if (j >= RESEARCH.length || t >= RESEARCH_HORIZON) return 0;
+        var nu = Game.Upgrades[RESEARCH[j]];
+        if (!nu) return 0;
+        if (nu.bought) return chainFrom(j + 1, t);
+        var tj = t + step, v0 = now().total, price = nu.getPrice();
+        return S.withUpgrade(nu, function () {
+          var g = now().total - v0;
+          return Math.max(0, g * (RESEARCH_HORIZON - tj) - price) / RESEARCH_HORIZON + chainFrom(j + 1, tj);
+        });
+      }
 
       cands.forEach(function (c) {
-        var kind = c.kind, obj = c.obj;
-        var isGc = kind === 'upgrade' && GC_UPGRADES[obj.name];
+        var kind = c.kind, obj = c.obj, chain = 0;
+        var ri = kind === 'upgrade' && allowTech ? RESEARCH.indexOf(obj.name) : -1;
         var r = (kind === 'building')
-          ? S.withBuildings(obj, c.n, S.measure)
-          : S.withUpgrade(obj, isGc ? function () { var m = S.measure(); m.gc = gcOf(m); return m; } : S.measure);
-        var dCps = r.cps * (1 - r.sucked) - base.cps * (1 - base.sucked);
-        var dClick = r.click - base.click;
-        var gain = dCps + rate * dClick;
-        var note = '';
-        var dGc = isGc ? r.gc - gcBase : gcBase * gain / baseEff;
-        if (isGc && dGc > 0) note = 'golden cookies +' + U.fmt(dGc) + '/s';
-        gain += dGc;
+          ? S.withBuildings(obj, c.n, function () { var m = S.measure(); m.v = value(m); return m; })
+          : S.withUpgrade(obj, function () { var m = S.measure(); m.v = value(m); if (ri >= 0) chain = chainFrom(ri + 1, 0); return m; });
+        var v = r.v;
+        var dCps = v.prod - vb.prod, dClick = r.click - mb.click;
+        var gain = v.total - vb.total;
+        var notes = [];
+        var dGc = v.gc - vb.gc, dWr = r.cps * (v.wf - vb.wf);
+        if (Math.abs(dGc) > Math.abs(gain) * 0.05 && dGc > 0) notes.push('golden cookies/reindeer +' + U.fmt(dGc) + '/s');
+        if (Math.abs(dWr) > Math.abs(gain) * 0.05 && dWr > 0) notes.push('wrinklers +' + U.fmt(dWr) + '/s');
+        if (chain > 0) { gain += chain; notes.push('unlocks research worth ≈ ' + U.fmt(chain) + '/s'); }
         if (kind === 'upgrade' && STRATEGIC[obj.name]) {
           var st = STRATEGIC[obj.name], extra = 0;
-          if (st.wr) extra += st.wr * wrw * baseEff * Math.min(1, Game.elderWrath);
           if (st.flat) extra += st.flat * baseEff;
-          if (extra > 0) { gain += extra; note = (note ? note + ', ' : '') + 'strategic value ≈ ' + U.fmt(extra) + '/s'; }
+          if (st.pledge && grandmaPolicy() === 'pledge') extra += st.pledge * baseEff;
+          if (extra > 0) { gain += extra; notes.push('strategic value ≈ ' + U.fmt(extra) + '/s'); }
         }
         list.push({ kind: kind, obj: obj, name: kind === 'building' ? obj.name : obj.dname || obj.name, n: c.n, price: c.price,
-          dCps: dCps, dClick: dClick, gain: gain, pct: gain / baseEff, note: note });
+          dCps: dCps, dClick: dClick, gain: gain, pct: gain / baseEff, note: notes.join(', ') });
       });
     });
 
@@ -887,6 +1006,11 @@ CCA.purchase = (function () {
       var before = c.obj.amount;
       U.buyModeGuard(function () { c.obj.buy(c.n); });
       ok = c.obj.amount > before;
+    } else if (c.obj.clickFunction && WRATH_RESEARCH[c.obj.name]) {
+      // One mind asks for confirmation in the game's own prompt; buy() without bypass only opens that prompt
+      // (again on every tick). The grandma policy and the "Buy research" setting are the bot's confirmation.
+      ok = !!c.obj.buy(1);
+      if (ok) CCA.log('purchase', 'Confirmed "' + c.obj.name + '" (starts the Grandmapocalypse) per grandma policy "' + grandmaPolicy() + '" and the Buy research setting.');
     } else {
       ok = !!c.obj.buy();
     }
@@ -947,6 +1071,9 @@ CCA.purchase = (function () {
     exactPrice: exactPrice,
     grandmaPolicy: grandmaPolicy,
     gcModel: { income: gcIncome, interval: gcIntervalSec, value: gcValue, weight: gcWeight },
+    models: { wrinklerFactor: wrinklerFactor, targetWrath: targetWrath, reindeerIncome: reindeerIncome, veilHeld: veilHeld, veilWanted: veilWanted, researchStepSec: researchStepSec },
+    veilHeld: veilHeld,
+    _buy: buy, // for tests
     invalidate: function () { cache.sig = ''; },
     restoreTargets: function () { return restoreTargets; },
     setRestore: function (name, amount) { restoreTargets[name] = Math.max(restoreTargets[name] || 0, amount); restoreUntil = Date.now() + 3600 * 1000; },

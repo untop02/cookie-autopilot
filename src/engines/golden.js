@@ -23,6 +23,9 @@ CCA.golden = (function () {
     tick: function () {
       if (CCA.util.gameBusy()) return;
       var cfg = CCA.cfg();
+      // An intact Shimmering veil (+50% CpS) breaks when any golden cookie or reindeer is clicked; in idle
+      // mode the bot keeps it (see purchase.veilHeld).
+      if (CCA.purchase && CCA.purchase.veilHeld && CCA.purchase.veilHeld()) return;
       for (var i = 0; i < Game.shimmers.length; i++) {
         var s = Game.shimmers[i];
         if (s.popped) continue;
