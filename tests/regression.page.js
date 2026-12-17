@@ -210,14 +210,20 @@ window.CCAtests = (function () {
       for (var i = 0; i < 10; i++) { W[i].phase = 2; W[i].close = 1; W[i].hp = Game.wrinklerHP; W[i].sucked = 0; W[i].type = 0; }
       Game.recalculateGains = 1; Game.CalculateGains(); // the game updates cpsSucked in CalculateGains
       await sleep(300);
-      var pm = CCA.wrinklers.popMult({ type: 0 }), e0 = Game.cookiesEarned, t0 = Date.now(), s0 = 0;
+      // Timed in game logic frames: a hidden tab runs fewer frames than wall-clock time suggests.
+      // Measured against an emptied bank: with a huge bank, one second of income is lost to float rounding.
+      var bank0 = Game.cookies; Game.cookies = 0;
+      var pm = CCA.wrinklers.popMult({ type: 0 }), e0 = Game.cookies, t0 = Game.T, s0 = 0;
       for (i = 0; i < 10; i++) s0 += W[i].sucked;
-      await sleep(3000);
-      var secs = (Date.now() - t0) / 1000, s1 = 0;
+      // CpS can still change during the window (achievements from the Earn above add milk), so integrate it.
+      var cpsInt = 0;
+      for (var q = 0; q < 30; q++) { var tq = Game.T; await sleep(100); cpsInt += Game.cookiesPs * (Game.T - tq) / Game.fps; }
+      var secs = (Game.T - t0) / Game.fps, s1 = 0;
       for (i = 0; i < 10; i++) s1 += W[i].sucked;
-      var realised = (Game.cookiesEarned - e0) + (s1 - s0) * pm;
+      var gotBank = Game.cookies - e0; Game.cookies = bank0 + gotBank;
+      var realised = gotBank + (s1 - s0) * pm;
       var wf = CCA.purchase.models.wrinklerFactor(0);
-      var predicted = Game.cookiesPs * wf * secs;
+      var predicted = cpsInt * wf;
       ok(G, 'wrinkler factor matches the game: realised income with 10 wrinklers ≈ CpS × factor', rel(realised, predicted) < 0.08,
         { factor: wf, realisedPerSec: realised / secs, predictedPerSec: predicted / secs, cps: Game.cookiesPs, sucked: Game.cpsSucked });
       clearW();
@@ -293,6 +299,7 @@ window.CCAtests = (function () {
 
       // 8. Every purchasable upgrade the CpS formula cannot see is handled explicitly.
       var HANDLED = { 'Get lucky': 'golden model', 'Golden goose egg': 'golden model', 'Green yeast digestives': 'golden model', 'Dragon fang': 'golden model',
+        'Lucky day': 'golden model', 'Serendipity': 'golden model', 'A festive hat': 'strategic (unlocks Santa)',
         'Reindeer baking grounds': 'reindeer model', 'Ho ho ho-flavored frosting': 'reindeer model', 'Weighted sleighs': 'no value: the bot pops reindeer at once',
         'Wrinklerspawn': 'wrinkler model', 'Sacrificial rolling pins': 'pledge policy value', 'A crumbly egg': 'strategic', 'Dragon teddy bear': 'strategic', 'Omelette': 'strategic',
         'Season savings': 'strategic', 'Toy workshop': 'strategic', "Santa's bottomless bag": 'strategic', 'Faberge egg': 'strategic', 'Ichor syrup': 'strategic',
@@ -302,14 +309,28 @@ window.CCAtests = (function () {
       var saved = {}, unhandled = [];
       for (var k in Game.Objects) { saved[k] = Game.Objects[k].amount; Game.Objects[k].amount = Math.max(saved[k], 10); }
       try {
+        // Each upgrade alone first; the ones that show nothing are measured again leave-one-out (every other
+        // upgrade owned), so upgrades that only work on top of another (Million fingers needs Thousand
+        // fingers, kitten milk needs kittens) are seen too. Visible in either way counts as visible.
+        var cand = [], zero = {};
+        for (var n in U_) { var u = U_[n];
+          if (u.bought || u.pool === 'prestige' || u.pool === 'prestigeDecor' || u.pool === 'debug' || u.pool === 'unused' || u.pool === 'toggle') continue;
+          cand.push(u); }
         CCA.sim.run(function (S) {
-          var b = S.measure();
-          for (var n in U_) { var u = U_[n];
-            if (u.bought || u.pool === 'prestige' || u.pool === 'prestigeDecor' || u.pool === 'debug' || u.pool === 'unused' || u.pool === 'toggle') continue;
-            var r = S.withUpgrade(u, S.measure);
-            if (r.cps === b.cps && r.click === b.click && !HANDLED[n]) unhandled.push(n);
-          }
+          var b0 = S.measure();
+          cand.forEach(function (u) { var r0 = S.withUpgrade(u, S.measure); if (r0.cps === b0.cps && r0.click === b0.click) zero[u.name] = 1; });
         });
+        cand.forEach(function (u) { u.bought = 1; });
+        try {
+          CCA.sim.run(function (S) {
+            var b = S.measure();
+            cand.forEach(function (u) {
+              u.bought = 0;
+              var r; try { r = S.measure(); } finally { u.bought = 1; }
+              if (zero[u.name] && r.cps === b.cps && r.click === b.click && !HANDLED[u.name]) unhandled.push(u.name);
+            });
+          });
+        } finally { cand.forEach(function (u) { u.bought = 0; }); }
       } finally { for (k in saved) Game.Objects[k].amount = saved[k]; Game.CalculateGains(); }
       ok(G, 'no purchasable upgrade is invisible to the bot without explicit handling', unhandled.length === 0, unhandled);
     } finally {
@@ -319,6 +340,127 @@ window.CCAtests = (function () {
       Game.RebuildUpgrades(); Game.CalculateGains();
       if (wasRunning) CCA.core.start();
     }
+  };
+
+  groups.grimoire = async function () {
+    var G = 'grimoire';
+    var Gr = CCA.grimoire, m = Gr.M();
+    if (!m) { ok(G, 'Grimoire available on this save', false, 'Wizard tower minigame locked'); return; }
+    var cfg0 = JSON.parse(JSON.stringify(CCA.cfg()));
+    var wasRunning = CCA.core.state().state === 'running';
+    CCA.core.pause();
+    var count0 = m.spellsCastTotal, magic0 = m.magic, tw = Game.Objects['Wizard tower'], tw0 = tw.amount;
+    function clearShimmers() { for (var i = Game.shimmers.length - 1; i >= 0; i--) Game.shimmers[i].die(); }
+    function newestGolden() { for (var i = Game.shimmers.length - 1; i >= 0; i--) if (Game.shimmers[i].type === 'golden') return Game.shimmers[i]; return null; }
+    function findIndex(fn) { for (var k = 0; k < 2000; k++) { m.spellsCastTotal = count0 + k; if (fn()) return true; } return false; }
+    var FT = 'hand of fate', GFD = 'gambler\'s fever dream';
+    try {
+      CCA.config.set('grimoire.predict', true); CCA.config.set('grimoire.skipBadOutcomes', true); CCA.config.set('grimoire.gfd', true);
+      for (var b in Game.buffs) Game.buffs[b].time = 0;
+      await sleep(200); clearShimmers();
+
+      // 1. Prediction = what the game does, for 30 consecutive FtHoF casts (success, wrath, outcome).
+      var bad = [];
+      for (var i = 0; i < 30; i++) {
+        clearShimmers(); m.magic = m.magicM;
+        var p = Gr.predict(FT, 0);
+        m.castSpell(m.spells[FT]);
+        var s = newestGolden();
+        if (!s || !!s.wrath === p.success || s.force !== p.outcome) bad.push({ i: i, predicted: p.success + '/' + p.outcome, got: s ? (!s.wrath) + '/' + s.force : 'none' });
+      }
+      clearShimmers();
+      ok(G, '30 FtHoF casts: predicted success and outcome = the game\'s', bad.length === 0, bad.length ? bad : 'all 30 matched');
+      var fcMatch = Math.abs(Gr.failChance(FT, {}) - m.getFailChance(m.spells[FT])) < 1e-12;
+      ok(G, 'fail chance = the game\'s getFailChance', fcMatch);
+
+      // 2. A backfire at a count is shared by every spell (the old skip search could never succeed there).
+      findIndex(function () { var q = Gr.predict(FT, 0); return !q.success; });
+      var hag = Gr.predict('haggler\'s charm', 0), fthofAt = Gr.predict(FT, 0);
+      ok(G, 'at a FtHoF backfire count, Haggler\'s Charm backfires too (same roll)', !fthofAt.success && !hag.success, { roll: fthofAt.roll, fail: fthofAt.fail });
+
+      // 3. The planner skips it when magic is full.
+      CCA.config.set('mode', 'hybrid');
+      m.magic = m.magicM; var before = m.spellsCastTotal;
+      Gr.tick();
+      await sleep(1800);
+      ok(G, 'magic full at a backfire count: the bot casts a skip spell (count advances)', m.spellsCastTotal === before + 1, { before: before, after: m.spellsCastTotal, log: CCA.logBuf.slice(-2).map(function (e) { return e.s.slice(0, 200); }) });
+      clearShimmers();
+
+      // 4. GFD prediction: which spell it casts, verified by watching castSpell (test-only wrapper, removed after).
+      var seen = [], orig = m.castSpell, okG = 0, badG = [];
+      m.castSpell = function (spell, obj) { var r = orig.apply(this, arguments); if (obj && obj.passthrough) seen.push({ name: spell.name, r: r, count: m.spellsCastTotal }); return r; };
+      try {
+        for (i = 0; i < 12; i++) {
+          clearShimmers(); m.magic = m.magicM;
+          var g = Gr.predictGfd(0);
+          seen.length = 0;
+          var c0 = m.spellsCastTotal;
+          orig.call(m, m.spells[GFD]);
+          await sleep(1300);
+          var subName = m.spells[g.sub].name;
+          var got = seen[0];
+          var same = got && got.name === subName && m.spellsCastTotal === c0 + 1 && (g.verdict === 'free' ? got.r === false : got.r === true);
+          if (same && g.sub === FT) { var sh = newestGolden(); same = sh && (!sh.wrath) === g.pred.success && sh.force === g.pred.outcome; }
+          if (same) okG++; else badG.push({ predicted: subName + ' ' + g.pred.outcome + ' ' + g.verdict, got: got, count: m.spellsCastTotal - c0 });
+        }
+      } finally { m.castSpell = orig; }
+      clearShimmers();
+      ok(G, '12 GFD casts: predicted sub-spell, its outcome and refunds = the game\'s', badG.length === 0, badG.length ? badG : okG + ' matched');
+
+      // 5. Scrying: a GFD that casts a successful FtHoF gives the same outcome as the next standalone FtHoF.
+      m.magic = m.magicM;
+      var found = findIndex(function () { var q = Gr.predictGfd(0, m.magicM); return q && q.sub === FT && q.pred.success; });
+      if (found) {
+        var gp = Gr.predictGfd(0); clearShimmers();
+        orig.call(m, m.spells[GFD]); await sleep(1300);
+        var first = newestGolden(); var f1 = first && first.force; clearShimmers();
+        m.magic = m.magicM; m.castSpell(m.spells[FT]); var second = newestGolden();
+        ok(G, 'GFD → FtHoF and the next standalone FtHoF give the same outcome (an extra copy)', f1 === gp.pred.outcome && second && second.force === f1, { gfd: f1, standalone: second && second.force });
+        clearShimmers();
+      }
+
+      // 6. A spell-forced Ruin wrath cookie is left alone.
+      CCA.config.set('golden.wrath', 'always');
+      var w = new Game.shimmer('golden', { wrath: true }); w.force = 'ruin cookies';
+      CCA.golden.tick();
+      ok(G, 'a forced Ruin wrath cookie (FtHoF backfire) is not clicked', !w.popped);
+      if (Game.shimmers.indexOf(w) >= 0) w.die();
+
+      // 7. Max-magic formula used for dualcasting = the game's computeMagicM.
+      var mm = [], amt = tw.amount;
+      [1, 5, 25, 100, 300].forEach(function (t) { tw.amount = t; m.computeMagicM(); mm.push([t, m.magicM, CCA.combo._magicMFor(t, tw.level)]); });
+      tw.amount = amt; m.computeMagicM();
+      ok(G, 'max magic formula = the game\'s for 1/5/25/100/300 towers', mm.every(function (x) { return x[1] === x[2]; }), mm);
+
+      // 8. Dualcast: predicted Click frenzy during a Frenzy, magic too low for a normal cast.
+      Game.Earn(Math.max(1e22, tw.getSumPrice(80)));
+      if (tw.amount < 60) { Game.buyMode = 1; tw.buy(60 - tw.amount); }
+      m.computeMagicM();
+      found = findIndex(function () { var q = Gr.predict(FT, 0); return q.success && q.outcome === 'click frenzy'; });
+      var T = tw.amount, L = 0;
+      for (var x = Math.floor(m.magicM); x >= 0; x--) { if (x >= Gr.cost(FT)) continue; var ok2 = false;
+        for (var t = T - 1; t >= 1; t--) { var Mt = CCA.combo._magicMFor(t, tw.level); if (CCA.combo._fthofCostFor(Mt) <= Math.min(Mt, x)) { ok2 = true; break; } }
+        if (ok2) { L = x; break; } }
+      if (found && L > 0) {
+        Game.gainBuff('frenzy', 77, 7);
+        CCA.config.set('combo.sellSafety', 1e-300);
+        m.magic = L; var cBefore = m.spellsCastTotal;
+        var did = CCA.combo._dualcast(U_buffs(), 0);
+        var restore = tw.amount;
+        ok(G, 'dualcast: towers sold, the second FtHoF cast (Click frenzy), towers queued for rebuy', did && m.spellsCastTotal === cBefore + 1 && restore < T && !!Game.buffs['Click frenzy'],
+          { did: did, towersBefore: T, towersAfter: restore, magicLeft: m.magic, buffs: Object.keys(Game.buffs) });
+        for (var i2 = 0; i2 < 40 && tw.amount < T; i2++) { CCA.purchase.tick(); await sleep(100); }
+        ok(G, 'dualcast: the purchase engine buys the sold towers back', tw.amount >= T, { towers: tw.amount, target: T });
+      } else ok(G, 'dualcast scenario set up', false, { found: found, L: L });
+    } finally {
+      for (var b2 in Game.buffs) Game.buffs[b2].time = 0;
+      clearShimmers();
+      m.spellsCastTotal = count0; m.magic = Math.min(magic0, m.magicM);
+      CCA.config.set('mode', cfg0.mode); CCA.config.set('golden.wrath', cfg0.golden.wrath); CCA.config.set('combo.sellSafety', cfg0.combo.sellSafety);
+      CCA.config.set('grimoire.gfd', cfg0.grimoire.gfd);
+      if (wasRunning) CCA.core.start();
+    }
+    function U_buffs() { return CCA.util.buffMults(); }
   };
 
   groups.garden = async function () {

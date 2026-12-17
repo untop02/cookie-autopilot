@@ -66,6 +66,17 @@
 - **Garden cleared the plot:** in a small plot full of parents, no layout scored, so the plan fell back to "weeds" and harvested everything. Now the layout that clears the fewest parents is used instead.
 - **False payout-check failure at huge banks:** the tolerance didn't allow for doubles at a 1e20 bank, where one ulp is about 16,000 cookies. It now does.
 
+## Grimoire seed planning (branch `feat/grimoire-seed-planning`)
+
+Tested on a fresh disposable save: 60 Wizard towers, level 1, max magic 39–53. The full suite passed **74 / 74**.
+- **Found and fixed: the stall.** At a predicted FtHoF backfire, Haggler's Charm backfires too (same roll, 0.996 vs 15% fail), so the old "find a cheap spell that succeeds" search never found one. With the fix, the bot skipped at full magic; in the live loop the count went 6 → 7, and the next outcome became Frenzy.
+- **Predictions match the game:** all 30 FtHoF casts and all 12 GFD casts matched exactly (sub-spell, outcome, refunds). A GFD → FtHoF gave Click frenzy, and the next standalone FtHoF gave Click frenzy too.
+- **Dualcast:** sold 3 of 60 towers (max magic 38, cost 32, magic 32), cast the second FtHoF (Click frenzy, during a Frenzy), and the purchase engine rebought to 60.
+- **Test fixes found on the new save:**
+  - The coverage audit now also measures each upgrade with every other upgrade owned. This found **A festive hat** valued at zero, so Santa could never level; it now has a value.
+  - The wrinkler check now integrates CpS in game frames against an emptied bank. It previously lost income to float rounding with a 10^30 bank. It now matches the game to 13 digits.
+- **Garden on a 2×2 plot:** the bot removed one young Baker's wheat to free a breeding tile. This is the existing small-plot design, which costs one cheap seed; it passed on the larger plot.
+
 ## Earlier testing (v1.0.0)
 
 Same disposable-save approach, code evaluated in the page; the install path was not exercised.
@@ -78,6 +89,7 @@ Same disposable-save approach, code evaluated in the page; the install path was 
 | Purchases | Decisions and explanations from 0 cookies; bulk spending with a 10-trillion bank | ✅ Sensible order; 239 → 718 buildings in 20 s at about 7 ms per tick |
 | Golden cookies | Forced and natural spawns; reindeer | ✅ |
 | Force the Hand of Fate prediction | 80 real casts compared with predictions | ✅ **80 / 80 exact** |
+| Grimoire seed planning (`grimoire` group) | 30 more FtHoF casts; 12 GFD casts (picked spell, its outcome, refunds); GFD → FtHoF copy matches the next standalone FtHoF; skip at a shared backfire; forced Ruin left alone; max-magic formula = the game's (1–300 towers); dualcast sells 3 towers, casts Click frenzy, and towers are rebought | ✅ **10 / 10** |
 | Grimoire, lumps, Pantheon | Auto-cast; unlocks and levels; preset slotting | ✅ |
 | Garden | Layout planning, planting, clearing, soil | ✅ |
 | Godzamok combo | Forced Frenzy + Click frenzy | ✅ Sold only when gain ≫ rebuy cost; rebought to the exact previous counts |
@@ -93,6 +105,7 @@ Same disposable-save approach, code evaluated in the page; the install path was 
 - **A full real ascension after the fixes:** `prepare()` (backup, wrinklers, sell, egg) was tested; the `Game.Ascend()` call and reincarnation were tested only in v1.0.0.
 - **Restore through the panel's buttons:** the tests call `CCA.save.restore()`, which those buttons call, with `confirm()` auto-answered.
 - **Garden mutations completing** over hours of game time; only planning, keeping and clearing were tested.
+- **Dualcast's gain estimate** in a real endgame combo: the test forces it with `sellSafety` near 0. In normal play it fires only when the estimate beats the rebuy loss × 1.5. Building special's building is random, so its gain is an average.
 - **Stock Market**, Krumblor training and auras, season cycling, the Golden switch, FtHoF inside a combo, Sugar frenzy, Loans, permanent upgrade slots, Holobore handling, Skruuia swaps, and the covenant policy's purchase path.
 - Runs longer than about 15 minutes, and background-tab behaviour.
 

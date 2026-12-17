@@ -12,6 +12,8 @@ CCA.golden = (function () {
     // Holobore unslots himself the moment any golden cookie is clicked (and costs a swap).
     if (cfg.golden.respectHolobore && CCA.util.godLevel('asceticism') && cfg.mode !== 'active') return false;
     if (s.wrath) {
+      // A spell-forced wrath cookie (FtHoF backfire) has a known outcome: leave Clot and Ruin alone.
+      if (s.force === 'clot' || s.force === 'ruin cookies') return false;
       if (cfg.golden.wrath === 'never') return false;
       if (cfg.golden.wrath === 'notDuringCombo' && inCombo()) return false;
     }

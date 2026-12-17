@@ -74,6 +74,8 @@ CCA.ui = (function () {
     settingRow(box, 'Force the Hand of Fate', 'grimoire.fthof', 'bool');
     settingRow(box, 'Predict spell outcomes', 'grimoire.predict', 'bool');
     settingRow(box, 'Skip predicted backfires', 'grimoire.skipBadOutcomes', 'bool');
+    settingRow(box, 'Skip with Gambler\'s Fever Dream', 'grimoire.gfd', 'bool');
+    settingRow(box, 'Dualcast in combos (sells towers)', 'grimoire.dualcast', 'bool');
     settingRow(box, 'Conjure Baked Goods', 'grimoire.conjure', 'bool');
     settingRow(box, 'Godzamok selling', 'combo.godzamok', 'bool');
     settingRow(box, 'Godzamok safety factor', 'combo.sellSafety', 'num');
