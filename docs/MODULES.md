@@ -38,7 +38,21 @@ Every module is one file under `src/` that exposes a `tick()`.
 **Purchases** (`engines/purchase.js`, 300 ms)
 - For every building at 1, 10, 100 and max-affordable, and for every store upgrade, the simulator measures the gain:
   - Δ(CpS after wrinkler drain) + click rate × Δ(cookies per click);
-  - plus a *strategic value* for upgrades with no direct CpS effect, such as golden-cookie frequency and wrinkler upgrades. That value is weighted by mode.
+  - plus the **golden-cookie income** it adds (below);
+  - plus a *strategic value* for the remaining upgrades with no direct CpS effect, such as wrinkler upgrades. That value is weighted by mode.
+- **Golden cookie model** (`gcIncome`): expected golden-cookie income in cookies/s, from the game's own rules.
+  - *Interval:* the game's spawn timer (`shimmerTypes.golden.getMinTime/getMaxTime`, so every frequency upgrade, aura and god is included) and its per-frame spawn chance ((t − min)/(max − min))^5. That works out to 7.44 min with no upgrades, 3.87 min with Lucky day and 2.02 min with Serendipity too, matching a Monte Carlo of the game's loop.
+  - *Outcomes:* the game's outcome list, each equally likely: Frenzy, Lucky, Click frenzy, building special, chain/storm and the dragon-aura outcomes. When the Grandmapocalypse is on, wrath cookies at the game's odds (clot, ruin, blood frenzy …).
+  - *Values:*
+    - Frenzy: 6 × CpS × 77 s;
+    - Lucky: min(15% of bank, 900 s of CpS), with the bank at least the reserve;
+    - Click frenzy: 776 × click income × 13 s;
+    - building special: (amount/10) × CpS × 30 s;
+    - durations × the game's effect-duration multiplier (Get lucky …), payouts × its gain multiplier (Dragon fang …).
+
+    Chain and storm count as one Lucky each, and stacked buffs (Frenzy × Click frenzy) are not counted, so the model is on the low side.
+  - The result is scaled by the mode's golden-cookie weight: active 1, hybrid 0.7, idle 0.2 (0 with Asceticism).
+  - Golden-cookie upgrades (Lucky day, Serendipity, Get lucky, Golden goose egg, Dragon fang, Green yeast digestives, …) are valued by the change in this income with the upgrade applied. Every other candidate's gain is scaled by the same golden-cookie share, because golden cookies pay in proportion to production.
 - Ranking is by **payback = time to afford + price / gain**. Each choice is logged with the runner-up and 1 min / 10 min / 1 h / 24 h net-gain horizons.
 - **Prices are what the game will actually charge:**
   - Live state: every price goes through `Game.modifyBuildingPrice` / `getPrice()` at evaluation time, so Everything must go, Crafty pixies, Nasty goblins and Haggler's luck/misery are included.

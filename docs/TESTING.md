@@ -36,6 +36,14 @@
 | | Confirmed sacrifice: backup first, +10 lumps, seeds reset to 1 | ✅ |
 | Boot | Loads stopped (`autoStart` false), tabs Status / Settings / Backups / Log | ✅ |
 
+**Golden cookie valuation** (`golden` group, added after a report that the bot wouldn't buy Serendipity with 8 trillion banked):
+- The old flat weight credited Serendipity with 10.5% of income in hybrid mode, a payback of about 23 h at a 385-billion-bank economy, so it was never chosen.
+- The spawn interval from the model matches a Monte Carlo of the game's spawn loop: 7.44 / 3.87 / 2.02 min, within 0.1%.
+- With a real mid-game building mix (96 Cursors … 1 Alchemy lab), Serendipity is valued at about +170% of income. Its payback is 1.5 h, ahead of every building (best 3.2 h); only cheaper CpS upgrades rank before it.
+- In idle mode it is worth under a third of the hybrid value.
+- Live: with the bot running, it bought Serendipity 1.8 s after start, right after one cheaper upgrade with a better payback.
+- The full suite passed **56 / 56** after this change.
+
 **Bugs the tests found, now fixed:**
 - **Bulk-buy price off by a few cookies:** the game's `getSumPrice(n)` rounds once per batch, but `buy(n)` rounds each unit, so a 10× buy cost 2 cookies more than predicted. Prices are now summed per unit (`exactPrice`).
 - **Selling the last Grandma popped the shiny:** the sell-all before an ascension popped the protected shiny. In v2.058 the Grandma's `sellFunction` calls `Game.CollectWrinklers()` when the count reaches 0. Now one Grandma is kept while any wrinkler lives. The same game call is behind Elder Pledge/Covenant and dragon sacrifices, and those are guarded too.
@@ -76,7 +84,7 @@ Same disposable-save approach, code evaluated in the page; the install path was 
 
 - **Clicks:** the game accepts one click per 20 ms, so about 40–50/s is the real maximum. The bot doesn't bypass this.
 - **Background tabs:** browsers throttle hidden tabs. The worker heartbeat helps, but the game's own loop also slows down.
-- **Strategic values are estimates:** for upgrades with no direct CpS effect, the weights in `purchase.js` `STRATEGIC` are estimates, not simulations.
+- **Strategic values are estimates:** golden-cookie upgrades use a model of the game's spawn and outcome rules. It is conservative: no buff stacking, and chain and storm valued as a Lucky. The remaining upgrades with no direct CpS effect (wrinkler upgrades, season items) use the fixed weights in `purchase.js` `STRATEGIC`.
 - **Godzamok** uses a heuristic estimate of click income during Devastation, guarded by `sellSafety`.
 - **No aura swaps during combos.**
 - **Garden:** Juicy queenbeet takes days, and the Everdaisy 3+3 layout is approximated. When a plot is full of parents, a few are still cleared to make room for a mutation.

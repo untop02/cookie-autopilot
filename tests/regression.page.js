@@ -141,6 +141,52 @@ window.CCAtests = (function () {
     if (wasRunning) CCA.core.start();
   };
 
+  groups.golden = async function () {
+    var G = 'golden-cookie value';
+    var mode = CCA.cfg().mode, golden = CCA.cfg().modules.golden;
+    var wasRunning = CCA.core.state().state === 'running';
+    CCA.core.pause();
+    var GM = CCA.purchase.gcModel, LD = Game.Upgrades['Lucky day'], SE = Game.Upgrades['Serendipity'];
+    var keep = { ld: LD.bought, se: SE.bought, wrath: Game.elderWrath };
+    try {
+      CCA.config.set('modules.golden', true);
+      Game.elderWrath = 0;
+      // The interval comes from the game's own spawn timer; check it against the known means
+      // (7.44 min with no upgrades, 3.87 with Lucky day, 2.02 with both; Monte Carlo of the game's loop).
+      LD.bought = 0; SE.bought = 0;
+      var t0 = GM.interval(false); LD.bought = 1; var t1 = GM.interval(false); SE.bought = 1; var t2 = GM.interval(false);
+      var other = Game.Has('Golden goose egg') || Game.Has('Heavenly luck') || Game.Has('Green yeast digestives') || Game.dragonAura || Game.dragonAura2 || Game.hasGod;
+      ok(G, 'spawn interval matches the game\'s timer (none / Lucky day / + Serendipity)', other ? (t1 < t0 * 0.55 && t2 < t1 * 0.55) : (Math.abs(t0 - (7.443 * 60 + 1)) < 2 && Math.abs(t1 - (3.871 * 60 + 1)) < 2 && Math.abs(t2 - (2.019 * 60 + 1)) < 2),
+        { minutes: [t0 / 60, t1 / 60, t2 / 60], otherModifiers: !!other });
+      // Serendipity in the store, Lucky day owned, hybrid mode.
+      LD.bought = 1; SE.bought = 0; Game.Unlock('Serendipity'); Game.RebuildUpgrades();
+      CCA.config.set('mode', 'hybrid');
+      // A mid-game economy like a real save at this point (building counts from a real 385-billion bank).
+      var mix = { 'Cursor': 96, 'Grandma': 115, 'Farm': 69, 'Mine': 61, 'Factory': 55, 'Bank': 50, 'Temple': 38, 'Wizard tower': 25, 'Shipment': 11, 'Alchemy lab': 1 };
+      Game.Earn(1e18);
+      var bm = Game.buyMode; Game.buyMode = 1;
+      for (var k in mix) { var o = Game.Objects[k]; if (o.amount < mix[k]) o.buy(mix[k] - o.amount); }
+      Game.buyMode = bm;
+      if (Game.cookies > SE.getPrice() * 5) Game.Spend(Game.cookies - SE.getPrice() * 5);
+      var ev = CCA.purchase.evaluate();
+      var se = ev.list.filter(function (c) { return c.obj === SE; })[0];
+      var bestB = ev.list.filter(function (c) { return c.kind === 'building'; })[0];
+      var baseInc = U_baseInc();
+      ok(G, 'hybrid: Serendipity is valued from the model (≥ 50% of income), not a flat 10%', se && se.note.indexOf('golden cookies') >= 0 && se.gain >= 0.5 * baseInc,
+        se ? { gain: se.gain, income: baseInc, ratio: se.gain / baseInc, note: se.note } : 'Serendipity not in the candidate list');
+      ok(G, 'hybrid: Serendipity pays back sooner than the best building', se && bestB && se.payback < bestB.payback, se && bestB ? { serendipity: se.payback, bestBuilding: bestB.payback, building: bestB.name } : null);
+      CCA.config.set('mode', 'idle');
+      var ev2 = CCA.purchase.evaluate();
+      var se2 = ev2.list.filter(function (c) { return c.obj === SE; })[0];
+      ok(G, 'idle: Serendipity is worth far less than in hybrid', se2 && se && se2.gain < se.gain * 0.35, se2 && se ? { idle: se2.gain, hybrid: se.gain } : null);
+    } finally {
+      LD.bought = keep.ld; SE.bought = keep.se; Game.elderWrath = keep.wrath;
+      CCA.config.set('mode', mode); CCA.config.set('modules.golden', golden);
+      if (wasRunning) CCA.core.start();
+    }
+    function U_baseInc() { var r = 0; CCA.sim.run(function (S) { var m = S.measure(); r = m.cps * (1 - m.sucked) + CCA.clicker.planningRate() * m.click; }); return r; }
+  };
+
   groups.garden = async function () {
     var G = 'garden';
     var M = Game.Objects['Farm'].minigame;
