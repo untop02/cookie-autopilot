@@ -1689,16 +1689,27 @@ CCA.ascension = (function () {
     return !!u.bought;
   }
 
+  /** Every prestige upgrade not owned yet that the game would let us buy, cheapest full path first. */
+  function remainingUpgrades() {
+    return Game.PrestigeUpgrades.filter(function (u) { return !u.bought && u.pool === 'prestige' && (!u.showIf || u.showIf()); })
+      .map(function (u) { return { u: u, cost: pathCost(u) }; }).sort(function (a, b) { return a.cost - b.cost; });
+  }
+
+  /** The next thing to save heavenly chips for: the first unfinished group of the fixed list, then (once that is
+   *  done) the cheapest remaining prestige upgrade. The fixed list predates the Unshackled upgrades (v2.052+), so
+   *  without the second part those, Glittering edge and Unshackled You were never planned for. */
   function nextMilestone() {
     for (var i = 0; i < MILESTONES.length; i++) {
-      var group = MILESTONES[i].map(findUpgrade).filter(function (u) { return u && !u.bought; });
+      var group = MILESTONES[i].map(findUpgrade).filter(function (u) { return u && !u.bought && (!u.showIf || u.showIf()); });
       if (group.length) {
         var seen = {}, cost = 0;
         group.forEach(function (u) { cost += pathCost(u, seen); });
         return { index: i, upgrades: group, cost: cost };
       }
     }
-    return null;
+    var rest = remainingUpgrades();
+    if (!rest.length) return null;
+    return { index: MILESTONES.length, upgrades: [rest[0].u], cost: rest[0].cost, rest: true };
   }
 
   function pendingPrestige() {
@@ -1719,7 +1730,7 @@ CCA.ascension = (function () {
     if (cfg.milestoneMode) {
       var ms = nextMilestone();
       if (ms && Game.heavenlyChips + pend >= ms.cost && pend >= Game.prestige * 0.1)
-        return 'chips after ascending cover milestone #' + (ms.index + 1) + ' (' + ms.upgrades.map(function (u) { return u.name; }).join(', ') + ')';
+        return 'chips after ascending cover ' + (ms.rest ? 'the next heavenly upgrade' : 'milestone #' + (ms.index + 1)) + ' (' + ms.upgrades.map(function (u) { return u.name; }).join(', ') + ')';
     }
     return null;
   }
@@ -1813,16 +1824,30 @@ CCA.ascension = (function () {
       var group = MILESTONES[i].map(findUpgrade).filter(function (u) { return u && !u.bought; });
       group.sort(function (a, b) { return pathCost(a) - pathCost(b); });
       for (var j = 0; j < group.length; j++) { guard++; buyWithParents(group[j]); }
-      if (group.some(function (u) { return !u.bought; })) break; // save for the rest of this milestone next time
+      if (group.some(function (u) { return !u.bought; })) {
+        // Save for the rest of this milestone next time; only small leftovers (< 5% of chips) are spent.
+        var small = remainingUpgrades();
+        small.forEach(function (x) { if (x.cost < Game.heavenlyChips * 0.05) buyWithParents(x.u); });
+        return;
+      }
     }
-    // Leftover chips: anything purchasable costing < 5% of remaining chips.
-    var rest = Game.PrestigeUpgrades.filter(function (u) { return !u.bought && u.pool === 'prestige'; }).sort(function (a, b) { return a.getPrice() - b.getPrice(); });
-    rest.forEach(function (u) { if (u.getPrice() < Game.heavenlyChips * 0.05) buyWithParents(u); });
+    // Fixed list complete: unspent chips do nothing (the CpS bonus comes from prestige level), so buy every
+    // remaining upgrade that is affordable, cheapest full path first. This interleaves the two Unshackled
+    // chains (buildings and flavor tiers), which only boost tiered upgrades where both are unshackled.
+    for (var pass = 0; pass < 200; pass++) {
+      var next = remainingUpgrades().filter(function (x) { return x.cost <= Game.heavenlyChips; })[0];
+      if (!next) break;
+      var before = Game.heavenlyChips;
+      buyWithParents(next.u);
+      if (Game.heavenlyChips === before) break; // nothing could be bought
+    }
   }
 
   return {
     pendingPrestige: pendingPrestige,
     nextMilestone: nextMilestone,
+    remainingUpgrades: remainingUpgrades,
+    _heavenlyShopping: heavenlyShopping, // for tests
     decide: decide,
     backup: backup,
     prepare: prepare,
@@ -2830,7 +2855,7 @@ CCA.ui = (function () {
       var se2 = CCA.seasons.status(); set('season', se2.season + ' (wants ' + se2.want + ') · Santa ' + se2.santa);
       var mk = CCA.market.status(); set('market', mk ? mk.held + ' goods held · profit $' + U.fmt(mk.profit) + ' · brokers ' + mk.brokers : (cfg.modules.market ? 'locked' : 'off'));
       var ms = CCA.ascension.nextMilestone();
-      set('ascend', (cfg.modules.ascension && cfg.ascension.auto ? 'AUTO' : 'manual') + ' · phase ' + CCA.ascension.phase() + (ms ? ' · next milestone ' + U.fmt(ms.cost) + ' chips' : ''));
+      set('ascend', (cfg.modules.ascension && cfg.ascension.auto ? 'AUTO' : 'manual') + ' · phase ' + CCA.ascension.phase() + (ms ? ' · next: ' + (ms.rest ? ms.upgrades[0].name : 'milestone #' + (ms.index + 1)) + ' (' + U.fmt(ms.cost) + ' chips)' : ''));
       set('errors', core.errors || 'none');
     } else if (cfg.ui.tab === 'backups' && backupSeen !== backupsVersion()) {
       backupSeen = backupsVersion(); buildBackups();

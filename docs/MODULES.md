@@ -108,7 +108,7 @@ Every module is one file under `src/` that exposes a `tick()`.
 **Ascension** (`engines/ascension.js`, 2 s; off by default)
 - When to ascend:
   - the first ascension at prestige 365;
-  - later ones when pending prestige ≥ current prestige × `minGainRatio`, or when the next heavenly-upgrade milestone becomes affordable;
+  - later ones when pending prestige ≥ current prestige × `minGainRatio`, or when the chips after ascending cover the next heavenly-upgrade milestone (with at least +10% prestige). Once the fixed milestone list is complete, the next milestone is the cheapest remaining prestige upgrade (with its parents), so the Unshackled upgrades, Glittering edge and Unshackled You count too. Before this fix they were never planned for, and a save with only those left could ascend only at the 1.0× rule;
   - never before `minRunMinutes`.
 - Before ascending (`prepare()`), each step checked and in this order:
   1. back up the save;
@@ -118,7 +118,7 @@ Every module is one file under `src/` that exposes a `tick()`.
 
   If any check fails, the ascension is aborted before the next step and held off for 10 minutes.
 - In heaven:
-  - buys heavenly upgrades one milestone group at a time, parents first, and finishes a group before starting the next. The groups run: Legacy, Heavenly cookies, the dragon, the boxes, Heavenly luck, slot I and Heralds; then Season switcher, Golden switch and Starter kit; then the Twin Gates and angels with Kitten angels; then Lucky digit and the slot II group; then the Synergies and demons; then the Unshackled, Star and wrinkler group; then sugar upgrades and Aura gloves; then Fortune cookies and Pet the dragon. Leftover chips go to anything costing under 5% of them;
+  - buys heavenly upgrades one milestone group at a time, parents first, and finishes a group before starting the next. The groups run: Legacy, Heavenly cookies, the dragon, the boxes, Heavenly luck, slot I and Heralds; then Season switcher, Golden switch and Starter kit; then the Twin Gates and angels with Kitten angels; then Lucky digit and the slot II group; then the Synergies and demons; then the Unshackled, Star and wrinkler group; then sugar upgrades and Aura gloves; then Fortune cookies and Pet the dragon. While a group is unfinished, leftover chips go only to upgrades costing under 5% of them. Once the list is complete, it buys every remaining upgrade it can afford, cheapest full path first, since unspent chips do nothing (the CpS bonus comes from prestige level). This interleaves the building and flavor Unshackled chains, which only boost tiered upgrades where both are unshackled;
   - fills empty permanent upgrade slots with the most expensive upgrades owned in the past run, kittens first;
   - forces `ascensionMode = 0` (never Born Again);
   - reincarnates.

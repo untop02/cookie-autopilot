@@ -321,6 +321,19 @@ window.CCAtests = (function () {
     }
   };
 
+  groups.heavenly = async function () {
+    var G = 'heavenly upgrades', A = CCA.ascension, marked = [];
+    try {
+      // With the fixed milestone list complete, the next milestone must be the cheapest remaining prestige upgrade.
+      Game.PrestigeUpgrades.forEach(function (u) {
+        if (!u.bought && !/^Unshackled /.test(u.name) && u.name !== 'Glittering edge') { u.bought = 1; marked.push(u); }
+      });
+      var ms = A.nextMilestone(), rest = A.remainingUpgrades();
+      ok(G, 'fixed list complete: the next milestone is the cheapest remaining upgrade (an Unshackled one)', ms && ms.rest && rest.length && ms.upgrades[0] === rest[0].u && /^Unshackled /.test(ms.upgrades[0].name),
+        ms ? { next: ms.upgrades[0].name, cost: ms.cost, remaining: rest.length } : 'no milestone');
+    } finally { marked.forEach(function (u) { u.bought = 0; }); }
+  };
+
   groups.garden = async function () {
     var G = 'garden';
     var M = Game.Objects['Farm'].minigame;

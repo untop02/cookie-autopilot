@@ -66,6 +66,17 @@
 - **Garden cleared the plot:** in a small plot full of parents, no layout scored, so the plan fell back to "weeds" and harvested everything. Now the layout that clears the fewest parents is used instead.
 - **False payout-check failure at huge banks:** the tolerance didn't allow for doubles at a 1e20 bank, where one ulp is about 16,000 cookies. It now does.
 
+## Heavenly upgrades (branch `fix/heavenly-upgrades`)
+
+Reported: the bot wasn't ascending while the Legacy screen showed 102/129 prestige upgrades and 72.9 trillion unspent chips. Tested on a copy of that save in the built-in browser; the player's own game was not touched.
+- **Cause:**
+  - The 27 missing upgrades were 25 Unshackled upgrades, Glittering edge and Unshackled You. None were on the fixed milestone list, so "next milestone" was empty and only the 1.0× prestige rule could trigger (0.62× at the time).
+  - In heaven, chips were spent only on upgrades costing under 5% of them.
+- **After the fix:**
+  - The next milestone is Unshackled farms (32.8 billion chips), and the bot decided to ascend.
+  - The real ascension on the copy bought 11 Unshackled upgrades (farms…wizard towers and blueberrylium…jetmint): 102 → 113 of 129.
+  - It kept 41.9 trillion chips because the next one, Unshackled cherrysilver, costs 59.3 trillion. Then it reincarnated with no errors.
+
 ## Earlier testing (v1.0.0)
 
 Same disposable-save approach, code evaluated in the page; the install path was not exercised.

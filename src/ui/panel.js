@@ -251,7 +251,7 @@ CCA.ui = (function () {
       var se2 = CCA.seasons.status(); set('season', se2.season + ' (wants ' + se2.want + ') · Santa ' + se2.santa);
       var mk = CCA.market.status(); set('market', mk ? mk.held + ' goods held · profit $' + U.fmt(mk.profit) + ' · brokers ' + mk.brokers : (cfg.modules.market ? 'locked' : 'off'));
       var ms = CCA.ascension.nextMilestone();
-      set('ascend', (cfg.modules.ascension && cfg.ascension.auto ? 'AUTO' : 'manual') + ' · phase ' + CCA.ascension.phase() + (ms ? ' · next milestone ' + U.fmt(ms.cost) + ' chips' : ''));
+      set('ascend', (cfg.modules.ascension && cfg.ascension.auto ? 'AUTO' : 'manual') + ' · phase ' + CCA.ascension.phase() + (ms ? ' · next: ' + (ms.rest ? ms.upgrades[0].name : 'milestone #' + (ms.index + 1)) + ' (' + U.fmt(ms.cost) + ' chips)' : ''));
       set('errors', core.errors || 'none');
     } else if (cfg.ui.tab === 'backups' && backupSeen !== backupsVersion()) {
       backupSeen = backupsVersion(); buildBackups();
