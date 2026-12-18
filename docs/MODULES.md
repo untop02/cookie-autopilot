@@ -75,6 +75,9 @@ Every module is one file under `src/` that exposes a `tick()`.
   - Building prices are summed per unit with `ceil` on each unit, exactly as `Building.buy(n)` charges. The game's own `getSumPrice(n)` rounds once for the whole batch, so it under-reports bulk buys by up to n cookies.
   - Gains still come from the simulator with temporary buffs cleared (unbuffed production), and the simulator restores every buff afterwards.
 - Between full evaluations a greedy pass buys single buildings at their live prices. It stops where an upgrade would pay back sooner.
+- **Batch buying:** after one evaluation, the bot buys down the ranking in order without re-ranking after each purchase. It stops at the first item it can't afford (the one it is saving for) or at a building already bought in the batch, whose price has changed. Then it re-ranks. A full evaluation costs about 10 ms with ~190 candidates; re-ranking after every purchase capped the bot at about 5 upgrades a second.
+  - Measured on a copy of a late-game save just after ascending, 20 s from the same start: old loop 108 upgrades, 1,298 buildings, 1.8 × 10^28 CpS; new loop 438 upgrades, 9,335 buildings, 1.1 × 10^46 CpS.
+  - It still uses 25 ms of each 300 ms tick. The per-tick cap is now 400; a stored old default of 8 is migrated.
 - **Bank reserve** (`auto`):
   - none until *Lucky day*;
   - then 6000 × CpS, the bank that maximises a Lucky payout;

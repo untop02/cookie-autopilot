@@ -23,7 +23,7 @@ CCA.defaults = {
     customReserveMinutes: 0,
     horizonsMin: [1, 10, 60, 1440],
     allowTech: true,           // research upgrades (incl. those that advance the Grandmapocalypse)
-    maxBuysPerTick: 8,
+    maxBuysPerTick: 400,       // safety cap on purchases per 300 ms tick; the real limit is the 25 ms time budget
     cheapUtilityFraction: 0.002 // buy zero-CpS upgrades costing < 0.2% of spendable bank
   },
   golden: {
@@ -85,6 +85,8 @@ CCA.config = (function () {
   var cfg;
   try { cfg = deepMerge(CCA.defaults, JSON.parse(localStorage.getItem(CCA.SETTINGS_KEY) || '{}')); }
   catch (e) { cfg = deepMerge(CCA.defaults, {}); }
+  // Migration: the old default cap of 8 purchases per tick (not a panel setting) throttled batch buying.
+  if (cfg.purchase.maxBuysPerTick === 8) cfg.purchase.maxBuysPerTick = CCA.defaults.purchase.maxBuysPerTick;
 
   return {
     get: function () { return cfg; },
