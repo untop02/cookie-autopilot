@@ -122,7 +122,7 @@ CCA.defaults = {
     customReserveMinutes: 0,
     horizonsMin: [1, 10, 60, 1440],
     allowTech: true,           // research upgrades (incl. those that advance the Grandmapocalypse)
-    maxBuysPerTick: 8,
+    maxBuysPerTick: 400,       // safety cap on purchases per 300 ms tick; the real limit is the 25 ms time budget
     cheapUtilityFraction: 0.002 // buy zero-CpS upgrades costing < 0.2% of spendable bank
   },
   golden: {
@@ -184,6 +184,8 @@ CCA.config = (function () {
   var cfg;
   try { cfg = deepMerge(CCA.defaults, JSON.parse(localStorage.getItem(CCA.SETTINGS_KEY) || '{}')); }
   catch (e) { cfg = deepMerge(CCA.defaults, {}); }
+  // Migration: the old default cap of 8 purchases per tick (not a panel setting) throttled batch buying.
+  if (cfg.purchase.maxBuysPerTick === 8) cfg.purchase.maxBuysPerTick = CCA.defaults.purchase.maxBuysPerTick;
 
   return {
     get: function () { return cfg; },
@@ -1046,6 +1048,32 @@ CCA.purchase = (function () {
     return total;
   }
 
+  // Batch buying: walk the ranking from the top and buy each item while it is still affordable, without
+  // re-ranking after every purchase (a full evaluation costs ~10 ms with ~190 candidates). It stops at the
+  // first unaffordable item, which is exactly what repeated rank-1 buying would save for, and at a building
+  // bought earlier in the batch (its price changed, so its rank must be measured again). Gains shift a little
+  // with each purchase (synergies, milk), so the next evaluation re-ranks before the following batch.
+  function batchBuy(ev, deadline, maxItems) {
+    var touched = {}, n = 0, spent = 0, names = [], first = null;
+    for (var i = 0; i < ev.list.length && n < maxItems && performance.now() < deadline; i++) {
+      var c = ev.list[i];
+      if (!(c.gain > 0)) break;                       // sorted by payback: the rest gain nothing
+      if (c.kind === 'upgrade' && (c.obj.bought || Game.UpgradesInStore.indexOf(c.obj) < 0)) continue;
+      if (c.kind === 'building' && touched[c.obj.name]) break;
+      var price = c.kind === 'building' ? exactPrice(c.obj, c.n) : c.obj.getPrice();
+      if (price > Game.cookies - ev.reserve) break;   // the item we are saving for
+      if (!buy(c)) break;
+      if (c.kind === 'building') touched[c.obj.name] = 1;
+      if (!first) first = c;
+      n++; spent += price;
+      names.push(c.kind === 'building' ? c.n + '× ' + c.name : '"' + c.name + '"');
+    }
+    if (n === 1) CCA.log('purchase', 'Bought ' + describe(first) + '.');
+    else if (n > 1) CCA.log('purchase', 'Bought ' + n + ' items in ranked order for ' + U.fmt(spent) + ' (best first: ' + describe(first) + '): ' +
+      names.slice(0, 12).join(', ') + (names.length > 12 ? ', … +' + (names.length - 12) + ' more' : '') + '.');
+    return n;
+  }
+
   function doRestore() {
     var names = Object.keys(restoreTargets);
     if (!names.length) return false;
@@ -1085,8 +1113,9 @@ CCA.purchase = (function () {
       if (doRestore()) return;
       var cfg = CCA.cfg();
       var buys = 0;
-      var t0 = performance.now();
-      while (buys < cfg.purchase.maxBuysPerTick && performance.now() - t0 < 25) {
+      var t0 = performance.now(), deadline = t0 + 25;
+      var maxItems = Math.max(1, cfg.purchase.maxBuysPerTick);
+      while (buys < maxItems && performance.now() < deadline) {
         var sig = signature();
         var ev;
         if (sig === cache.sig && Date.now() - cache.at < 3000) ev = cache.ev;
@@ -1102,10 +1131,10 @@ CCA.purchase = (function () {
           if (g > 0) { buys += g; cache.sig = ''; continue; }
         }
         if (best && best.affordable) {
-          if (!buy(best)) { cache.sig = ''; break; }
-          CCA.log('purchase', 'Bought ' + describe(best) + (next ? ' — beats ' + (next.kind === 'building' ? next.n + '× ' + next.name : '"' + next.name + '"') + ' (payback ' + U.fmtTime(next.payback) + ')' : '') + '.');
+          var nb = batchBuy(ev, deadline, maxItems - buys);
           cache.sig = '';
-          buys++;
+          if (!nb) break;
+          buys += nb;
           continue;
         }
         // Nothing rank-1 is affordable: buy trivially cheap utility upgrades (0 CpS but unlock things / count for achievements).
