@@ -36,7 +36,9 @@ CCA.purchase = (function () {
   // Golden-cookie upgrades are not here: they are valued by the golden cookie model below (gcIncome).
   var STRATEGIC = {
     // Unlocks the dragon (its auras and drops); costs 25 cookies, so any positive value buys it.
-    'A crumbly egg': { flat: 0.05 }, 'Dragon teddy bear': { flat: 0.003 }, 'Omelette': { flat: 0.002 },
+    'A crumbly egg': { flat: 0.05 },
+    // Unlocks Santa, whose levels give the Christmas cookie upgrades (seasons module levels him).
+    'A festive hat': { flat: 0.02 }, 'Dragon teddy bear': { flat: 0.003 }, 'Omelette': { flat: 0.002 },
     'Sacrificial rolling pins': { pledge: 0.005 },
     'Faberge egg': { flat: 0.01 }, 'Toy workshop': { flat: 0.01 }, 'Season savings': { flat: 0.01 },
     'Santa\'s bottomless bag': { flat: 0.005 }, 'Naughty list': { flat: 0.005 },
@@ -456,7 +458,7 @@ CCA.purchase = (function () {
     evaluate: evaluate,
     exactPrice: exactPrice,
     grandmaPolicy: grandmaPolicy,
-    gcModel: { income: gcIncome, interval: gcIntervalSec, value: gcValue, weight: gcWeight },
+    gcModel: { income: gcIncome, interval: gcIntervalSec, value: gcValue, weight: gcWeight, durMod: effDurMod },
     models: { wrinklerFactor: wrinklerFactor, targetWrath: targetWrath, reindeerIncome: reindeerIncome, veilHeld: veilHeld, veilWanted: veilWanted, researchStepSec: researchStepSec },
     veilHeld: veilHeld,
     _buy: buy, // for tests

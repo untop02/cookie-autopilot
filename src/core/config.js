@@ -34,7 +34,9 @@ CCA.defaults = {
   grimoire: {
     fthof: true,
     predict: true,             // read the game's own seeded RNG to know each Force the Hand of Fate outcome
-    skipBadOutcomes: true,     // cast a cheap spell to step past a predicted backfire
+    skipBadOutcomes: true,     // cast a cheap spell to step past a predicted backfire or Blab
+    gfd: true,                 // use Gambler's Fever Dream for skips when its predicted pick is harmless
+    dualcast: true,            // in combos, sell Wizard towers for a second FtHoF when it pays for the rebuy
     conjure: true,             // Conjure Baked Goods when magic is full and nothing better is queued
     comboMinCpsMult: 7         // only fire a Click frenzy cast when CpS buffs reach this multiplier
   },

@@ -85,6 +85,8 @@ Every module is one file under `src/` that exposes a `tick()`.
 **Combos** (`engines/combo.js`, 150 ms)
 - A combo window is open while click buffs reach ×10 or more, CpS buffs reach ×14 or more, or Devastation is active. Inside it:
   - **Force the Hand of Fate:** cast when the predicted outcome stacks. Click frenzy is cast onto ≥ ×7 CpS buffs with ≥ 6 s left; Building special and Frenzy are also used.
+    - If the next outcome doesn't stack but the one after does, and both the skip and the cast fit in the magic available, the bot first casts the cheapest harmless spell to advance the count.
+    - **Dualcast:** after a combo cast, if the next predicted outcome also stacks, the bot sells Wizard towers until FtHoF costs no more than the magic left, casts again, and the purchase engine buys the towers back. It does this only when the estimated gain exceeds (rebuy price − sale refund) × `sellSafety`. Setting: *Dualcast in combos*.
   - **Godzamok:** sells the cheapest-to-rebuy buildings only when the extra click income over the Devastation buff exceeds rebuy cost × `sellSafety` (1.5). The purchase engine rebuys them to the exact previous counts.
   - Sugar frenzy and Loan 1 (Stock Market) are opt-in.
 
@@ -152,9 +154,23 @@ Every module is one file under `src/` that exposes a `tick()`.
   - the choice rolls.
 
   So it knows what the next two Force the Hand of Fate casts will produce.
-- Out of combos it casts FtHoF at full magic when the outcome is good.
-- It steps past a predicted backfire with the cheapest spell predicted to succeed.
-- It casts Conjure Baked Goods when nothing better is queued.
+- Out of combos it casts FtHoF at full magic when the outcome is good. Click frenzy is held for a combo in active and hybrid modes.
+- **Spell-order (seed) manipulation**, following the Cookie Clicker wiki's Grimoire page:
+  - **Shared backfires:** the backfire roll is the first draw at each spell count, so a backfire at a count hits every spell cast there. Only FtHoF differs, by +15% per golden cookie on screen.
+    - Before this version, the bot looked for a cheap spell that would *succeed* at a backfire count. None ever does, so FtHoF stalled for good with full magic.
+    - Now, when the next FtHoF backfires or is a Blab, the bot advances the count with the cheapest acceptable spell. If the backfire comes only from golden cookies on screen, it waits for them to be popped instead.
+  - **Gambler's Fever Dream (GFD)** is predicted fully. It has no backfire roll; its first draw picks a spell from those costing at most twice (magic − GFD cost). That spell is cast one second later at half cost, with backfire chance max(own, 50%), at the next count, and refunds the GFD if it has no effect.
+    - Because the pick depends on current magic, the bot checks every second as magic refills. It casts a GFD as soon as the pick is free (no effect, refunded) or good.
+    - A good pick includes a successful FtHoF. That cookie has the same outcome as the next standalone FtHoF (the wiki's "scrying"), so it's an extra copy.
+    - At full magic, the bot takes the cheapest acceptable skip. That may be a GFD, or a Haggler's Charm / Crafty Pixies whose backfire only raises prices 2% for an hour.
+    - Picks that could hurt are never taken: Conjure Baked Goods, Stretch Time, Spontaneous Edifice or Diminish Ineptitude backfires, and Resurrect Abomination backfires, which could pop a shiny wrinkler.
+  - **Forced wrath cookies:** a FtHoF backfire's wrath cookie has a known outcome. Clot and Ruin are left alone; the wiki notes clicking a wrath cookie is optional.
+- It casts Conjure Baked Goods when FtHoF isn't available yet. A predicted Conjure backfire is skipped the same way.
+- **Not used:**
+  - Save/reload tricks such as "GFD skip": the bot never reloads the save.
+  - The season-switch reroll: it costs cookies and fights the seasons module.
+  - Sugar-lump magic refills for quad- and hexcasting: lumps go to building levels.
+  - Tuning the Wizard tower count to the wiki's most efficient max magic (38): towers also produce CpS, so the purchase engine decides their count.
 
 **Pantheon** (`minigames/pantheon.js`, 5 s)
 - Presets:
